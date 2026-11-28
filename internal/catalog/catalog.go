@@ -203,6 +203,18 @@ type ProfileMessage struct{ ID, Text string }
 type PackPower struct {
 	ID                                                   string
 	AutoHealLimit, HealSecondsPerPower, PokeGoldUseLimit int64
+	// HealSecondsPerPokeGold is the recharge time bought by one Poké Gold.
+	HealSecondsPerPokeGold int64
+	// PassIDs lists the passes that grant this stamina (the premium one);
+	// stamina with a lower ConsumePriority is spent first.
+	PassIDs         []string
+	ConsumePriority int64
+}
+
+// PackCharger is a pack hourglass and the recharge time one of them gives.
+type PackCharger struct {
+	ID              string
+	RecoverySeconds int64
 }
 type HomeSettings struct {
 	ThirdPartyDataVersion, PrivacyPolicyVersion, TermsOfServiceVersion string
@@ -224,6 +236,9 @@ type Mission struct {
 	ID                string
 	RewardIDs         []string
 	ThemeDeckRecipeID string
+	// PassIDs lists the passes required to claim the mission (premium
+	// missions), from its group in MissionGroups.json.
+	PassIDs []string
 }
 
 type MissionReward struct {
@@ -236,6 +251,7 @@ type MissionGroupRewardStep struct {
 	ID, MissionGroupID, ItemID string
 	ItemType                   int
 	Amount                     int64
+	PassIDs                    []string
 }
 
 type TutorialRewardItem struct {
@@ -306,6 +322,7 @@ type Catalog struct {
 	presentMessages          map[int32]string
 	presentBox               PresentBoxSettings
 	shopExtras               map[string]ShopContent
+	packChargers             []PackCharger
 	packCeilPointPrices      map[int]int64
 	packCeilPointGroups      map[string]packCeilPointGroup
 	cardExchanges            map[string]CardExchange
@@ -571,6 +588,19 @@ func (c *Catalog) ProfileMessage(id string) (ProfileMessage, error) {
 func (c *Catalog) ProfileMessages() []ProfileMessage {
 	return sorted(c.profileMessages, func(v ProfileMessage) string { return v.Text + v.ID })
 }
+
+// PassPackPower returns the pack stamina granted by a pass (the premium
+// pass), the PackPower.json entry that lists PassIDs.
+func (c *Catalog) PassPackPower() (PackPower, bool) {
+	for _, power := range c.home.PackPowers {
+		if len(power.PassIDs) > 0 {
+			power.PassIDs = append([]string(nil), power.PassIDs...)
+			return power, true
+		}
+	}
+	return PackPower{}, false
+}
+
 func (c *Catalog) HomeSettings() HomeSettings {
 	v := c.home
 	v.PackPowers = append([]PackPower(nil), v.PackPowers...)
@@ -612,6 +642,9 @@ func (c *Catalog) SoloBattleRewards(id string) []Reward {
 func (c *Catalog) PresentMessageMSID(route int32) string { return c.presentMessages[route] }
 
 func (c *Catalog) PresentBoxSettings() PresentBoxSettings { return c.presentBox }
+
+// PackChargers returns the pack hourglasses, ordered by identifier.
+func (c *Catalog) PackChargers() []PackCharger { return append([]PackCharger(nil), c.packChargers...) }
 
 // ShopExtra returns a bonus item of ItemShopExtra.json.
 func (c *Catalog) ShopExtra(id string) (ShopContent, error) {
@@ -869,8 +902,14 @@ type trophyRewardRow struct {
 }
 type profileMessageRow struct{ ID, MessageMSID string }
 type packPowerRow struct {
-	PackPowerID                                          string
-	AutoHealLimit, HealSecondsPerPower, PokeGoldUseLimit int64
+	PackPowerID                                                                  string
+	AutoHealLimit, HealSecondsPerPower, PokeGoldUseLimit, HealSecondsPerPokeGold int64
+	PassIDs                                                                      []string
+	ConsumePriority                                                              int64
+}
+type packChargerRow struct {
+	ID               string
+	RecoveryDuration int64 // minutes
 }
 type agreementRow struct {
 	AgreementKey     int
@@ -942,8 +981,13 @@ type presentBoxSettingRow struct {
 }
 type missionRow struct {
 	ID                       string
+	AffiliationID            string
 	RewardIDs                []string
 	RelatedThemeDeckRecipeID string
+}
+type missionGroupRow struct {
+	ID      string
+	PassIDs []string
 }
 type missionRewardRow struct {
 	RewardID, ItemID, ExpansionID string
@@ -1186,6 +1230,16 @@ func (c *Catalog) loadGameplayDefinitions() error {
 	if len(settings) > 0 {
 		c.presentBox = PresentBoxSettings{MaxReceiveLimit: settings[0].MaxReceiveLimit, MaxReceivePackLimit: settings[0].MaxReceivePackLimit, MaxPackOpenBatchSize: settings[0].MaxPackOpenBatchSize}
 	}
+	groups, err := readLocalized[missionGroupRow](c, "MissionGroups.json")
+	if err != nil {
+		return err
+	}
+	groupPasses := make(map[string][]string, len(groups))
+	for _, row := range groups {
+		if len(row.PassIDs) > 0 {
+			groupPasses[row.ID] = append([]string(nil), row.PassIDs...)
+		}
+	}
 	for _, table := range []string{"ActivityMissions.json", "CardMissions.json"} {
 		rows, loadErr := readLocalized[missionRow](c, table)
 		if loadErr != nil {
@@ -1195,7 +1249,7 @@ func (c *Catalog) loadGameplayDefinitions() error {
 			if row.ID == "" {
 				return fmt.Errorf("validate %s: empty mission identifier", table)
 			}
-			c.missions[row.ID] = Mission{ID: row.ID, RewardIDs: append([]string(nil), row.RewardIDs...), ThemeDeckRecipeID: row.RelatedThemeDeckRecipeID}
+			c.missions[row.ID] = Mission{ID: row.ID, RewardIDs: append([]string(nil), row.RewardIDs...), ThemeDeckRecipeID: row.RelatedThemeDeckRecipeID, PassIDs: groupPasses[row.AffiliationID]}
 		}
 	}
 	rewards, err := readLocalized[missionRewardRow](c, "MissionReward.json")
@@ -1216,7 +1270,7 @@ func (c *Catalog) loadGameplayDefinitions() error {
 		if row.MissionGroupRewardStepID == "" || row.ItemID == "" || row.Amount <= 0 {
 			return fmt.Errorf("validate MissionGroupRewardStep.json: invalid step %q", row.MissionGroupRewardStepID)
 		}
-		c.missionGroupSteps[row.MissionGroupRewardStepID] = MissionGroupRewardStep{ID: row.MissionGroupRewardStepID, MissionGroupID: row.MissionGroupID, ItemID: row.ItemID, ItemType: row.ItemType, Amount: row.Amount}
+		c.missionGroupSteps[row.MissionGroupRewardStepID] = MissionGroupRewardStep{ID: row.MissionGroupRewardStepID, MissionGroupID: row.MissionGroupID, ItemID: row.ItemID, ItemType: row.ItemType, Amount: row.Amount, PassIDs: groupPasses[row.MissionGroupID]}
 	}
 	return nil
 }
@@ -1801,8 +1855,18 @@ func (c *Catalog) loadHomeSettings() error {
 		return err
 	}
 	for _, row := range packs {
-		c.home.PackPowers = append(c.home.PackPowers, PackPower{ID: row.PackPowerID, AutoHealLimit: row.AutoHealLimit, HealSecondsPerPower: row.HealSecondsPerPower, PokeGoldUseLimit: row.PokeGoldUseLimit})
+		c.home.PackPowers = append(c.home.PackPowers, PackPower{ID: row.PackPowerID, AutoHealLimit: row.AutoHealLimit, HealSecondsPerPower: row.HealSecondsPerPower, PokeGoldUseLimit: row.PokeGoldUseLimit, HealSecondsPerPokeGold: row.HealSecondsPerPokeGold, PassIDs: append([]string(nil), row.PassIDs...), ConsumePriority: row.ConsumePriority})
 	}
+	chargers, err := readLocalized[packChargerRow](c, "PackPowerCharger.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range chargers {
+		if row.ID != "" {
+			c.packChargers = append(c.packChargers, PackCharger{ID: row.ID, RecoverySeconds: row.RecoveryDuration * 60})
+		}
+	}
+	sort.Slice(c.packChargers, func(i, j int) bool { return c.packChargers[i].ID < c.packChargers[j].ID })
 	agreements, err := readLocalized[agreementRow](c, "AgreementSetting.json")
 	if err != nil {
 		return err

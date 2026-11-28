@@ -122,6 +122,9 @@ func seedInventory(ctx context.Context, tx *sql.Tx, playerID string, now time.Ti
 			return fmt.Errorf("seed Poké Gold: %w", err)
 		}
 	}
+	if err := reconcilePokeGold(ctx, tx, playerID); err != nil {
+		return fmt.Errorf("seed Poké Gold: %w", err)
+	}
 	return nil
 }
 
@@ -163,7 +166,8 @@ func (s *Store) DuplicatePlayer(ctx context.Context, sourceID, displayName strin
 		`INSERT INTO player_card_skins SELECT ?,card_id,skin_id,quantity FROM player_card_skins WHERE player_id=?`,
 		`INSERT INTO player_card_frames SELECT ?,card_id,frame_id,quantity FROM player_card_frames WHERE player_id=?`,
 		`DELETE FROM player_pack_state WHERE player_id=?`,
-		`INSERT INTO player_pack_state SELECT ?,pack_power,?,poke_gold FROM player_pack_state WHERE player_id=?`,
+		`INSERT INTO player_pack_state(player_id,pack_power,pack_power_updated_at,poke_gold,premium_pack_power,premium_pack_power_updated_at) SELECT ?,pack_power,?,poke_gold,premium_pack_power,premium_pack_power_updated_at FROM player_pack_state WHERE player_id=?`,
+		`INSERT INTO player_passes(player_id,pass_id,started_at) SELECT ?,pass_id,started_at FROM player_passes WHERE player_id=?`,
 		`INSERT INTO player_pack_ceil_points SELECT ?,group_id,quantity FROM player_pack_ceil_points WHERE player_id=?`,
 		`INSERT INTO player_pack_guarantee_points SELECT ?,guarantee_id,quantity FROM player_pack_guarantee_points WHERE player_id=?`,
 		`INSERT INTO player_rental_decks SELECT ?,rental_deck_id,used_count,? FROM player_rental_decks WHERE player_id=?`,
@@ -173,7 +177,7 @@ func (s *Store) DuplicatePlayer(ctx context.Context, sourceID, displayName strin
 		{duplicate.ID}, {duplicate.ID, sourceID}, {duplicate.ID}, {duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, now.Unix(), sourceID},
 		{duplicate.ID, now.Unix(), now.Unix(), sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, now.Unix(), sourceID},
 		{duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID},
-		{duplicate.ID}, {duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID},
+		{duplicate.ID}, {duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID}, {duplicate.ID, sourceID},
 		{duplicate.ID, now.Unix(), sourceID}, {duplicate.ID, now.Unix(), sourceID},
 	}
 	for index, statement := range statements {

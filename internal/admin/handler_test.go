@@ -351,3 +351,112 @@ func TestAccountEditorSelectsOwnedEmblemsInDisplayOrder(t *testing.T) {
 		t.Fatalf("unowned emblem status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
 }
+
+func TestBlankAccountOwnsStarterIconsAndCanBeGivenIconsAndEmblems(t *testing.T) {
+	t.Parallel()
+	handler, manager, state := newFixture(t)
+	defer state.Close()
+	ctx := context.Background()
+	created := request(handler, http.MethodPost, "/api/players", `{"DisplayName":"Vierge","Language":"fr_FR","Country":"FR","Level":1,"Experience":0,"Preset":"empty"}`, "", "")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	players, err := manager.Players(ctx)
+	if err != nil || len(players) != 1 {
+		t.Fatalf("players=%+v err=%v", players, err)
+	}
+	id := players[0].ID
+	path := func(rest string) string { return "/api/players/" + id + rest }
+
+	icons := request(handler, http.MethodGet, path("/inventory/icons"), "", "", "")
+	if icons.Code != http.StatusOK || strings.Count(icons.Body.String(), `"ID"`) != 6 || !strings.Contains(icons.Body.String(), "PROFILE_ICON_100140_KABIGON") {
+		t.Fatalf("starter icons status=%d body=%s", icons.Code, icons.Body.String())
+	}
+	if emblems := request(handler, http.MethodGet, path("/inventory/emblems"), "", "", ""); strings.TrimSpace(emblems.Body.String()) != "[]" {
+		t.Fatalf("blank account emblems = %s", emblems.Body.String())
+	}
+
+	// The new account wears a random starter icon. Another starter icon is
+	// removed, then given back.
+	created0, err := manager.Profile(ctx, id)
+	if err != nil || !strings.Contains(icons.Body.String(), created0.Settings.IconID) {
+		t.Fatalf("random starter icon=%q err=%v", created0.Settings.IconID, err)
+	}
+	extraIcon := "PROFILE_ICON_100030_EIEVUI"
+	if created0.Settings.IconID == extraIcon {
+		extraIcon = "PROFILE_ICON_100090_ERIKA"
+	}
+	emblem := ""
+	for _, cosmetic := range manager.Catalog().Cosmetics {
+		if cosmetic.Kind == catalog.CosmeticProfileDecoration && cosmetic.Variant == 1 {
+			emblem = cosmetic.ID
+			break
+		}
+	}
+	if emblem == "" {
+		t.Fatal("emblem catalog is empty")
+	}
+	if removed := request(handler, http.MethodPut, path("/profile-decorations/"+extraIcon), `{"Quantity":0}`, "", ""); removed.Code != http.StatusOK {
+		t.Fatalf("remove icon status=%d body=%s", removed.Code, removed.Body.String())
+	}
+	profileBody := func(icon, emblems string) string {
+		return fmt.Sprintf(`{"DisplayName":"Vierge","Language":"fr_FR","Country":"FR","Level":1,"Experience":0,"IconID":%q,"EmblemIDs":[%s]}`, icon, emblems)
+	}
+	if denied := request(handler, http.MethodPatch, path(""), profileBody(extraIcon, ""), "", ""); denied.Code != http.StatusBadRequest {
+		t.Fatalf("unowned icon status=%d body=%s", denied.Code, denied.Body.String())
+	}
+	for _, give := range []string{extraIcon, emblem} {
+		if given := request(handler, http.MethodPut, path("/profile-decorations/"+give), `{"Quantity":1}`, "", ""); given.Code != http.StatusOK {
+			t.Fatalf("give %s status=%d body=%s", give, given.Code, given.Body.String())
+		}
+	}
+	if saved := request(handler, http.MethodPatch, path(""), profileBody(extraIcon, fmt.Sprintf("%q", emblem)), "", ""); saved.Code != http.StatusOK {
+		t.Fatalf("owned icon and emblem status=%d body=%s", saved.Code, saved.Body.String())
+	}
+	if removed := request(handler, http.MethodPut, path("/profile-decorations/"+extraIcon), `{"Quantity":0}`, "", ""); removed.Code != http.StatusBadRequest {
+		t.Fatalf("removing the equipped icon status=%d body=%s", removed.Code, removed.Body.String())
+	}
+	if removed := request(handler, http.MethodPut, path("/profile-decorations/"+emblem), `{"Quantity":0}`, "", ""); removed.Code != http.StatusOK {
+		t.Fatalf("remove emblem status=%d body=%s", removed.Code, removed.Body.String())
+	}
+	profile, err := manager.Profile(ctx, id)
+	if err != nil || len(profile.EmblemIDs) != 0 || profile.Settings.IconID != extraIcon {
+		t.Fatalf("profile emblems=%v icon=%s err=%v", profile.EmblemIDs, profile.Settings.IconID, err)
+	}
+}
+
+func TestPremiumPassButtonAndCompleteAccounts(t *testing.T) {
+	t.Parallel()
+	handler, manager, state := newFixture(t)
+	defer state.Close()
+	ctx := context.Background()
+	for _, preset := range []string{"empty", "complete"} {
+		body := fmt.Sprintf(`{"DisplayName":%q,"Language":"fr_FR","Country":"FR","Level":1,"Experience":0,"Preset":%q}`, preset, preset)
+		if created := request(handler, http.MethodPost, "/api/players", body, "", ""); created.Code != http.StatusCreated {
+			t.Fatalf("create %s status=%d body=%s", preset, created.Code, created.Body.String())
+		}
+	}
+	players, err := manager.Players(ctx)
+	if err != nil || len(players) != 2 {
+		t.Fatalf("players=%+v err=%v", players, err)
+	}
+	for _, value := range players {
+		summary := request(handler, http.MethodGet, "/api/players/"+value.ID+"/summary", "", "", "")
+		want := `"PremiumPass":` + fmt.Sprint(value.DisplayName == "complete")
+		if !strings.Contains(summary.Body.String(), want) {
+			t.Fatalf("%s summary = %s, want %s", value.DisplayName, summary.Body.String(), want)
+		}
+	}
+	blank := players[0].ID
+	if players[0].DisplayName != "empty" {
+		blank = players[1].ID
+	}
+	given := request(handler, http.MethodPut, "/api/players/"+blank+"/premium-pass", `{"Active":true}`, "", "")
+	if given.Code != http.StatusOK || !strings.Contains(given.Body.String(), `"PremiumPass":true`) {
+		t.Fatalf("give pass status=%d body=%s", given.Code, given.Body.String())
+	}
+	removed := request(handler, http.MethodPut, "/api/players/"+blank+"/premium-pass", `{"Active":false}`, "", "")
+	if removed.Code != http.StatusOK || !strings.Contains(removed.Body.String(), `"PremiumPass":false`) {
+		t.Fatalf("remove pass status=%d body=%s", removed.Code, removed.Body.String())
+	}
+}

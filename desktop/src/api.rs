@@ -53,6 +53,8 @@ pub struct PlayerSummary {
     #[serde(rename = "ID")]
     pub id: String,
     pub display_name: String,
+    #[serde(rename = "ProfileImageURL")]
+    pub profile_image_url: String,
     pub level: i64,
     pub experience: i64,
     pub state_version: i64,
@@ -201,6 +203,7 @@ pub struct Profile {
     pub card_count: i64,
     #[serde(rename = "EmblemIDs")]
     pub emblem_ids: Option<Vec<String>>,
+    pub premium_pass: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -474,6 +477,9 @@ impl Api {
     pub fn prepare_update(&self) -> Result<Value> { self.json("POST", "/api/control/update", None, Csrf::Control) }
 
     pub fn profile(&self, id: &str) -> Result<Profile> { self.admin("GET", &format!("/api/players/{id}/summary"), None) }
+    pub fn set_premium_pass(&self, id: &str, active: bool) -> Result<Profile> {
+        self.admin("PUT", &format!("/api/players/{id}/premium-pass"), Some(serde_json::json!({ "Active": active })))
+    }
     pub fn inventory(&self, id: &str, section: &str, language: Option<i64>) -> Result<Vec<StockAmount>> {
         let path = match language {
             Some(language) => format!("/api/players/{id}/inventory/{section}?language={language}"),

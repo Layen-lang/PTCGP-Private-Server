@@ -31,6 +31,10 @@ type Handler struct {
 	logger  *slog.Logger
 	now     func() time.Time
 
+	// emulatorSerial is set when this server serves one emulator: its wallet
+	// then shows the profile selected for that emulator.
+	emulatorSerial string
+
 	signingOnce sync.Once
 	signingKey  *rsa.PrivateKey
 	signingKid  string
@@ -38,8 +42,20 @@ type Handler struct {
 }
 
 // New returns a REST handler backed by local identity state.
-func New(state *store.Store, logger *slog.Logger, profile protocol.Profile) *Handler {
-	return &Handler{profile: profile, store: state, logger: logger, now: time.Now}
+func New(state *store.Store, logger *slog.Logger, profile protocol.Profile, options ...Option) *Handler {
+	h := &Handler{profile: profile, store: state, logger: logger, now: time.Now}
+	for _, option := range options {
+		option(h)
+	}
+	return h
+}
+
+// Option configures a Handler.
+type Option func(*Handler)
+
+// WithEmulatorSerial binds the wallet to the profile selected for an emulator.
+func WithEmulatorSerial(serial string) Option {
+	return func(h *Handler) { h.emulatorSerial = serial }
 }
 
 // ServeHTTP routes only explicitly supported startup contracts.
@@ -135,6 +151,18 @@ func (h *Handler) wallets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The profile's Poké Gold is reported once, on the Google wallets used by
+	// the Android client; the other markets stay empty so that a client adding
+	// up every market does not count it twice.
+	balance, _, err := h.store.WalletPokeGold(r.Context(), h.emulatorSerial, userID)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "cannot load Poké Gold for wallet", "error", err)
+		balance = store.PokeGoldBalance{}
+	}
+	// The NPF SDK reads balances as 32-bit integers.
+	const maxBalance = 1<<31 - 1
+	balance.Paid = min(balance.Paid, maxBalance)
+	balance.Free = min(balance.Free, maxBalance-balance.Paid)
 	wallets := make([]map[string]any, 0, 6)
 	for _, entry := range [][2]string{
 		{"gold-free", "GOOGLE"},
@@ -145,11 +173,28 @@ func (h *Handler) wallets(w http.ResponseWriter, r *http.Request) {
 		{"gold-paid", "GOOGLE"},
 	} {
 		currency, market := entry[0], entry[1]
+		// The NPF SDK (VirtualCurrencyWalletMapper) reads balance.total,
+		// balance.free and each balance.paid entry as {"code", "total"}.
+		free, paid := int64(0), []map[string]any{}
+		if market == "GOOGLE" {
+			switch currency {
+			case "gold-free":
+				free = balance.Free
+			case "gold-paid":
+				if balance.Paid > 0 {
+					paid = append(paid, map[string]any{"code": "USD", "total": balance.Paid})
+				}
+			}
+		}
+		total := free
+		for _, entry := range paid {
+			total += entry["total"].(int64)
+		}
 		wallets = append(wallets, map[string]any{
 			"balance": map[string]any{
-				"free":  0,
-				"paid":  []any{},
-				"total": 0,
+				"free":  free,
+				"paid":  paid,
+				"total": total,
 			},
 			"market":              market,
 			"remittedBalances":    []any{},

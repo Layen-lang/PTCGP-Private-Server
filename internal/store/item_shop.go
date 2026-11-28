@@ -105,7 +105,7 @@ func changeShopInventory(ctx context.Context, tx *sql.Tx, playerID string, chang
 		case "item":
 			result, err = tx.ExecContext(ctx, `UPDATE player_items SET quantity=quantity+? WHERE player_id=? AND item_kind=? AND item_id=? AND quantity>=?`, amount, playerID, change.SubID, change.ID, change.Amount)
 		case "poke_gold":
-			result, err = tx.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=poke_gold+? WHERE player_id=? AND poke_gold>=?`, amount, playerID, change.Amount)
+			return spendPokeGold(ctx, tx, playerID, change.Amount)
 		default:
 			return fmt.Errorf("%w: unsupported shop price", ErrRuleViolation)
 		}
@@ -128,8 +128,7 @@ func changeShopInventory(ctx context.Context, tx *sql.Tx, playerID string, chang
 		_, err := tx.ExecContext(ctx, `INSERT INTO player_currencies(player_id,currency_id,quantity) VALUES(?,?,?) ON CONFLICT(player_id,currency_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, change.ID, change.Amount)
 		return err
 	case "poke_gold":
-		_, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=poke_gold+? WHERE player_id=?`, change.Amount, playerID)
-		return err
+		return addPokeGold(ctx, tx, playerID, change.Amount)
 	case "item":
 		_, err := tx.ExecContext(ctx, `INSERT INTO player_items(player_id,item_kind,item_id,quantity,obtained_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,item_kind,item_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, change.SubID, change.ID, change.Amount, now)
 		return err

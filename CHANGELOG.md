@@ -6,13 +6,37 @@ revision for that game version.
 
 ## Unreleased
 
+### Added
+
+- The Premium Pass. A button in the Profile tab gives or removes it, and
+  complete accounts hold it from their creation. The game sees an active
+  monthly subscription, the premium pack stamina of `PackPower.json` (one
+  more pack a day, spent before the normal stamina) and can claim the
+  premium missions, which are refused without the pass.
+
 ### Fixed
 
+- A blank account owns only the six starter profile icons and no emblem.
+  In the Profile tab, the profile picture and emblem lists show every icon
+  and emblem of the game, owned ones first, with a button to give or remove
+  each one; only owned ones can be equipped. A removed emblem leaves the
+  profile slots, and the equipped icon cannot be removed.
 - The present box works. Packs won in solo battles, missions and the shop,
   shop bonuses, the tutorial gift, cards shared by friends, thanks and
   showcase likes now arrive in the present box, with their sender and
   message, and receiving a pack opens it. Buying or earning a pack no longer
   fails, and goods bought in the shop no longer break the profile.
+- The free and paid Poké Gold set on a profile appear in the game instead
+  of 0. The wallet reports the profile selected for the emulator, with paid
+  gold in the format the Nintendo SDK reads. The spendable balance is now
+  always free plus paid gold, instead of the last value edited, and spending
+  uses free gold first.
+- Opening packs with Poké Gold or pack hourglasses charges what the game
+  asked for: the pack stamina is recharged with the Poké Gold and hourglasses
+  of the purchase (2 hours per Poké Gold and 1 hour per hourglass, from
+  `PackPower.json` and `PackPowerCharger.json`), and exactly those are spent.
+  The server used to ignore them and took 1 Poké Gold per missing point.
+  Opening a pack no longer loses the recharge progress toward the next point.
 - Solo battles grant their rewards: first-win rewards, random drops and
   objective rewards from `SoloBattleReward.json`.
 

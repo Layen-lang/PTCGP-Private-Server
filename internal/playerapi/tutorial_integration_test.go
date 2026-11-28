@@ -41,9 +41,14 @@ func TestTutorialCreationFlowUsesRouteMasterData(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The account already owns the starter icons since its creation, so
+			// the first login only delivers the starter cosmetics.
 			starter := login.GetItemAcquisitionResult().GetAcquiredItems()
-			if len(starter.GetPeripheralGoods()) != 8 || len(starter.GetProfileDecorations()) != 6 {
+			if len(starter.GetPeripheralGoods()) != 8 || len(starter.GetProfileDecorations()) != 0 {
 				t.Fatalf("starter inventory = %+v", starter)
+			}
+			if owned, err := players.Profile(ctx, playerID); err != nil || len(owned.ProfileDecorations) != 6 {
+				t.Fatalf("starter icons = %+v err=%v", owned.ProfileDecorations, err)
 			}
 			loginReplay, err := api.NewSystemClient(conn).LoginV1(ctx, &api.SystemLoginV1_Types_Request{})
 			if err != nil || len(loginReplay.GetItemAcquisitionResult().GetAcquiredItems().GetPeripheralGoods()) != 0 || len(loginReplay.GetItemAcquisitionResult().GetAcquiredItems().GetProfileDecorations()) != 0 {

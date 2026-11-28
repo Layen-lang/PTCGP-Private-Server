@@ -304,6 +304,12 @@ CREATE TABLE IF NOT EXISTS player_pack_state (
   pack_power_updated_at INTEGER NOT NULL,
   poke_gold INTEGER NOT NULL DEFAULT 0 CHECK(poke_gold >= 0)
 );
+CREATE TABLE IF NOT EXISTS player_passes (
+  player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+  pass_id TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  PRIMARY KEY(player_id,pass_id)
+);
 CREATE TABLE IF NOT EXISTS player_pack_ceil_points (
   player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
   group_id TEXT NOT NULL,
@@ -597,6 +603,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := ensureColumn(ctx, s.db, "players", "nickname_changed_at", "INTEGER"); err != nil {
 		return err
 	}
+	// Pack stamina granted by the premium pass, next to the normal one.
+	if err := ensureColumn(ctx, s.db, "player_pack_state", "premium_pack_power", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := ensureColumn(ctx, s.db, "player_pack_state", "premium_pack_power_updated_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, `WITH RECURSIVE levels(player_id,player_level,max_level,leveled_up_at) AS (
 		SELECT player_id,1,level,created_at FROM players WHERE level>=1
 		UNION ALL
@@ -628,6 +641,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		WHERE decoration_id LIKE 'BOARD\_%' ESCAPE '\' OR decoration_id LIKE 'COIN\_%' ESCAPE '\' OR decoration_id LIKE 'DECKSHIELD\_%' ESCAPE '\' OR decoration_id LIKE 'PLAYMAT\_%' ESCAPE '\' OR decoration_id LIKE 'FILE\_%' ESCAPE '\'
 		ON CONFLICT(player_id,item_kind,item_id) DO NOTHING`); err != nil {
 		return fmt.Errorf("move shop goods out of profile decorations: %w", err)
+	}
+	if err := s.reconcileAllPokeGold(ctx); err != nil {
+		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM player_profile_decorations WHERE decoration_id LIKE 'BOARD\_%' ESCAPE '\' OR decoration_id LIKE 'COIN\_%' ESCAPE '\' OR decoration_id LIKE 'DECKSHIELD\_%' ESCAPE '\' OR decoration_id LIKE 'PLAYMAT\_%' ESCAPE '\' OR decoration_id LIKE 'FILE\_%' ESCAPE '\'`); err != nil {
 		return fmt.Errorf("remove misfiled shop goods: %w", err)

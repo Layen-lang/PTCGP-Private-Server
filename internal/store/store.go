@@ -396,6 +396,24 @@ func (s *Store) Players(ctx context.Context) ([]Player, error) {
 	return result, rows.Err()
 }
 
+// PlayerIconIDs returns the equipped profile icon of every player.
+func (s *Store) PlayerIconIDs(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT player_id,icon_id FROM player_settings`)
+	if err != nil {
+		return nil, fmt.Errorf("list profile icons: %w", err)
+	}
+	defer rows.Close()
+	result := make(map[string]string)
+	for rows.Next() {
+		var playerID, iconID string
+		if err := rows.Scan(&playerID, &iconID); err != nil {
+			return nil, fmt.Errorf("scan profile icon: %w", err)
+		}
+		result[playerID] = iconID
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) Player(ctx context.Context, playerID string) (Player, error) {
 	p, err := scanPlayer(s.db.QueryRowContext(ctx, `SELECT player_id,display_name,level,experience,state_version,created_at,updated_at FROM players WHERE player_id=?`, playerID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -466,6 +484,18 @@ func (s *Store) UpdateNickname(ctx context.Context, playerID, displayName string
 		return fmt.Errorf("%w: player %q", ErrNotFound, playerID)
 	}
 	return fmt.Errorf("%w: nickname can only be changed once every 30 days", ErrRuleViolation)
+}
+
+// SetProfileIcon equips a profile icon.
+func (s *Store) SetProfileIcon(ctx context.Context, playerID, iconID string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE player_settings SET icon_id=? WHERE player_id=?`, iconID, playerID)
+	if err != nil {
+		return fmt.Errorf("set profile icon: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return fmt.Errorf("%w: player %q", ErrNotFound, playerID)
+	}
+	return nil
 }
 
 func (s *Store) UpdateProfileSettings(ctx context.Context, playerID, iconID, messageID string) error {

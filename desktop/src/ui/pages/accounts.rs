@@ -137,7 +137,13 @@ pub struct AccountsPage {
     create: Option<CreateForm>,
     form: Option<ProfileForm>,
     icons: Vec<VisualCatalogItem>,
+    /// Profile icons the selected account owns (None while loading).
+    owned_icons: Option<HashSet<String>>,
+    /// Emblem catalog (None while loading) and the emblems the account owns.
     emblems: Option<Vec<VisualCatalogItem>>,
+    owned_emblems: HashSet<String>,
+    /// Icon or emblem being given or removed.
+    decoration_busy: String,
     resources: Vec<VisualCatalogItem>,
     owned: Option<HashMap<String, i64>>,
     rows: HashMap<String, (Entity<InputState>, RowState)>,
@@ -146,6 +152,8 @@ pub struct AccountsPage {
     peripheral_query: Option<Entity<InputState>>,
     peripheral_filter: i64,
     peripheral_busy: String,
+    /// The premium pass is being granted or removed.
+    premium_busy: bool,
     /// Set by async callbacks: create the visible cards' quantity fields on the next render (needs the window).
     pending_sync: bool,
     _subs: Vec<Subscription>,
@@ -164,8 +172,8 @@ impl AccountsPage {
         let mut page = AccountsPage {
             max_level: highest_level(&bootstrap), max_level_experience: bootstrap.max_level_experience,
             api, emulator, players: bootstrap.players, selected, profiles: HashMap::new(), section: Section::Profile, can_launch: false, devices, busy: false,
-            deleting: None, create: None, form: None, icons: Vec::new(), emblems: None, resources: Vec::new(), owned: None, rows: HashMap::new(), cards: None,
-            peripherals: Vec::new(), peripheral_query: None, peripheral_filter: -1, peripheral_busy: String::new(), pending_sync: false, _subs: Vec::new(),
+            deleting: None, create: None, form: None, icons: Vec::new(), owned_icons: None, emblems: None, owned_emblems: HashSet::new(), decoration_busy: String::new(), resources: Vec::new(), owned: None, rows: HashMap::new(), cards: None,
+            peripherals: Vec::new(), peripheral_query: None, peripheral_filter: -1, peripheral_busy: String::new(), premium_busy: false, pending_sync: false, _subs: Vec::new(),
         };
         // Prefetch every profile so switching is instant (web: profileCache).
         for player in page.players.clone() {
@@ -215,6 +223,7 @@ impl AccountsPage {
         self.owned = None;
         self.rows.clear();
         self.emblems = None;
+        self.owned_icons = None;
         if self.selected.is_empty() { return }
         if self.profiles.contains_key(&self.selected) { self.open_section(self.section, window, cx) }
         let id = self.selected.clone();
@@ -286,11 +295,17 @@ impl AccountsPage {
             spawn_api(cx, &self.api, |api| api.catalog("/api/catalog/profile-icons"), |this, result, cx| match result { Ok(icons) => this.icons = icons, Err(e) => error(cx, e) });
         }
         let id = profile.player.id.clone();
+        self.owned_icons = None;
+        let icons_of = id.clone();
+        spawn_api(cx, &self.api, move |api| api.inventory(&icons_of, "icons", None), |this, result, cx| match result {
+            Ok(owned) => this.owned_icons = Some(owned.into_iter().filter(|a| a.quantity > 0).map(|a| a.id).collect()),
+            Err(e) => { this.owned_icons = Some(HashSet::new()); error(cx, e) }
+        });
         self.emblems = None;
         spawn_api(cx, &self.api, move |api| Ok((api.catalog("/api/catalog/profile-emblems")?, api.inventory(&id, "emblems", None)?)), |this, result, cx| match result {
             Ok((catalog, owned)) => {
-                let owned: HashSet<_> = owned.into_iter().filter(|a| a.quantity > 0).map(|a| a.id).collect();
-                this.emblems = Some(catalog.into_iter().filter(|e| owned.contains(&e.id)).collect());
+                this.owned_emblems = owned.into_iter().filter(|a| a.quantity > 0).map(|a| a.id).collect();
+                this.emblems = Some(catalog);
             }
             Err(e) => { this.emblems = Some(Vec::new()); error(cx, e) }
         });
@@ -444,6 +459,55 @@ impl AccountsPage {
         });
     }
 
+    /// Gives or removes a profile icon or emblem.
+    fn toggle_decoration(&mut self, id: String, emblem: bool, cx: &mut Context<Self>) {
+        if !self.decoration_busy.is_empty() { return }
+        let has = if emblem { self.owned_emblems.contains(&id) } else { self.owned_icons.as_ref().map(|o| o.contains(&id)).unwrap_or(false) };
+        let quantity = if has { 0 } else { 1 };
+        self.decoration_busy = id.clone();
+        let player = self.selected.clone();
+        cx.notify();
+        spawn_api(cx, &self.api, move |api| api.update_stock(&player, "profile-decorations", &id, quantity, None), move |this, result, cx| {
+            match result {
+                Ok(amount) => {
+                    let owned = amount.quantity > 0;
+                    if emblem {
+                        if owned { this.owned_emblems.insert(amount.id.clone()); } else {
+                            this.owned_emblems.remove(&amount.id);
+                            // The server also drops a removed emblem from the profile slots.
+                            if let Some(f) = this.form.as_mut() {
+                                f.emblem_ids.retain(|x| x != &amount.id);
+                                f.active_slot = f.active_slot.min(f.emblem_ids.len()).min(2);
+                            }
+                        }
+                    } else if let Some(icons) = this.owned_icons.as_mut() {
+                        if owned { icons.insert(amount.id.clone()); } else { icons.remove(&amount.id); }
+                    }
+                }
+                Err(e) => error(cx, e),
+            }
+            this.decoration_busy.clear();
+            cx.notify();
+        });
+    }
+
+    /// Grants or removes the premium pass of the selected account.
+    fn toggle_premium_pass(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.profile().map(|p| p.premium_pass) else { return };
+        if self.premium_busy { return }
+        self.premium_busy = true;
+        let id = self.selected.clone();
+        cx.notify();
+        spawn_api(cx, &self.api, move |api| api.set_premium_pass(&id, !active), |this, result, cx| {
+            match result {
+                Ok(profile) => { this.profiles.insert(profile.player.id.clone(), profile); }
+                Err(e) => error(cx, e),
+            }
+            this.premium_busy = false;
+            cx.notify();
+        });
+    }
+
     fn toggle_peripheral(&mut self, item: VisualCatalogItem, cx: &mut Context<Self>) {
         let Some(owned) = self.owned.as_ref() else { return };
         let quantity = if owned.contains_key(&item.id) { 0 } else { 1 };
@@ -536,7 +600,7 @@ impl AccountsPage {
         cx.notify();
     }
 
-    fn submit_create(&mut self, cx: &mut Context<Self>) {
+    fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let max_level = self.max_level;
         let Some(form) = self.create.as_mut() else { return };
         let body = serde_json::json!({
@@ -546,11 +610,13 @@ impl AccountsPage {
             "CardQuantity": forms::number(&form.quantity, 1, 999_999, cx).unwrap_or(2),
         });
         form.busy = true;
-        spawn_api(cx, &self.api, move |api| api.create_player(body), |this, result, cx| match result {
+        spawn_api_in(window, cx, &self.api, move |api| api.create_player(body), |this, result, window, cx| match result {
             Ok(value) => {
                 this.create = None;
                 if let Some(id) = value.get("ID").and_then(|v| v.as_str()) { this.selected = id.to_string() }
                 this.form = None;
+                // The list refresh does not load profiles: fetch the new one now.
+                this.load_profile(window, cx);
                 cx.emit(PageEvent::Refresh);
             }
             Err(e) => { if let Some(form) = this.create.as_mut() { form.busy = false } error(cx, e) }
@@ -589,8 +655,7 @@ impl AccountsPage {
         for (index, player) in self.players.iter().enumerate() {
             let selected = player.id == self.selected;
             let (id, target) = (player.id.clone(), player.id.clone());
-            let avatar = div().size(px(36.)).flex_none().flex().items_center().justify_center().rounded(px(8.)).bg(rgb(0xDFE5DC)).text_color(rgb(0x315D50))
-                .text_size(px(14.)).font_weight(FontWeight::EXTRA_BOLD).child(player.display_name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default());
+            let avatar = avatar(player, 36., p, &self.api.base);
             let mut row = div().id(("account", index)).relative().flex().items_center().gap(px(4.)).w_full().p(px(if compact { 8. } else { 10. })).border_b_1().border_color(p.line)
                 .when(compact, |d| d.justify_center().py(px(12.)))
                 .when(selected && !compact, |d| d.bg(p.panel).border_1().border_color(p.brand)).when(selected && compact, |d| d.bg(p.panel))
@@ -640,7 +705,7 @@ impl AccountsPage {
                 return div().min_h(px(650.)).flex().flex_col().items_center().justify_center().text_color(p.muted).child(icon("user-round", 40., p.muted)).child(div().mt(px(12.)).text_size(px(18.)).font_weight(FontWeight::BOLD).text_color(p.ink).child(t("accounts.choose"))).into_any_element();
             };
             return div().min_h(px(650.)).child(div().flex().items_center().justify_between().min_h(px(108.)).px(px(24.)).py(px(20.)).border_b_1().border_color(p.line)
-                    .child(div().flex().items_center().gap(px(16.)).child(div().size(px(56.)).rounded(px(12.)).bg(p.brand).text_color(p.on_brand).flex().items_center().justify_center().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).child(player.display_name.chars().next().unwrap_or(' ').to_uppercase().to_string()))
+                    .child(div().flex().items_center().gap(px(16.)).child(avatar(&player, 56., p, &self.api.base))
                         .child(div().flex().flex_col().child(div().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).child(player.display_name.clone())).child(div().mt(px(4.)).text_size(px(12.)).text_color(p.muted).child(tf("accounts.level", &[("level", &player.level)])))))
                     .child(div().rounded(px(6.)).bg(p.tint).px(px(12.)).py(px(8.)).text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(p.muted).child(t("common.loading"))))
                 .child(div().p(px(24.)).flex().flex_col().gap(px(16.)).child(kit::skeleton(p).h(px(48.)).w(relative(0.66))).child(kit::skeleton(p).h(px(48.)).w_full()).child(kit::skeleton(p).h(px(48.)).w(relative(0.8))))
@@ -655,7 +720,8 @@ impl AccountsPage {
             .child(div().flex().items_center().gap(px(16.))
                 .child(div().size(px(56.)).rounded_full().overflow_hidden().child(kit::remote_image(&profile.profile_image_url, &self.api.base, p)))
                 .child(div().flex().flex_col()
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).child(profile.player.display_name.clone()))
+                    .child(div().flex().items_center().gap(px(8.)).child(div().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).child(profile.player.display_name.clone()))
+                        .when(profile.premium_pass, |d| d.child(kit::badge(t("accounts.premiumBadge").to_uppercase(), p.brand, p.on_brand))))
                     .child(div().mt(px(4.)).text_size(px(12.)).text_color(p.muted).child(tf("accounts.cardCount", &[("level", &profile.player.level), ("count", &profile.card_count)])))))
             .child(div().flex().items_center().gap(px(8.))
                 .when_some(used_elsewhere.clone(), |d, device| d.child(div().text_size(px(11.)).text_color(p.brand_dark).child(tf("accounts.inUseOn", &[("device", &self.device_name(&device))]))))
@@ -696,28 +762,59 @@ impl AccountsPage {
             .child(div().flex_1().child(kit::field(t("accounts.gameLanguage"), forms::select(&form.language), None, p)))
             .child(div().flex_1().child(kit::field(t("accounts.region"), forms::input(&form.country), Some(t("accounts.regionHint")), p)));
 
+        // Premium pass: one more pack per day and the premium missions.
+        let mut premium_switch = kit::switch("premium-pass", profile.premium_pass, p).when(self.premium_busy, |d| d.opacity(0.5));
+        if !self.premium_busy { premium_switch = premium_switch.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.toggle_premium_pass(cx))) }
+        let premium = div().mt(px(16.)).flex().items_center().gap(px(12.))
+            .child(premium_switch)
+            .child(div().text_size(px(13.)).font_weight(FontWeight::BOLD).child(t("accounts.premiumPass")));
+
         let fold = |id: &'static str, title: String, subtitle: Option<String>, tag: String, open: bool| div().id(id).flex().items_center().gap(px(16.)).py(px(20.)).cursor_pointer()
             .child(div().flex_1().min_w_0().child(div().text_size(px(14.)).font_weight(FontWeight::EXTRA_BOLD).child(title)).when_some(subtitle, |d, s| d.child(div().mt(px(4.)).text_size(px(11.)).text_color(p.muted).child(s))))
             .child(kit::badge(tag, p.tint, p.muted))
             .child(icon(if open { "chevron-up" } else { "chevron-down" }, 16., p.muted));
 
-        // Profile picture.
+        // Small add/remove control shown on icon and emblem tiles.
+        let busy_id = self.decoration_busy.clone();
+        let pill = |key: String, has: bool, locked: bool, busy: bool| {
+            let label = t(if has { "common.remove" } else { "common.add" });
+            div().id(SharedString::from(key)).mt(px(6.)).w_full().h(px(24.)).flex().items_center().justify_center().rounded(px(6.)).border_1().text_size(px(10.)).font_weight(FontWeight::BOLD)
+                .border_color(p.line).bg(if has { p.panel } else { p.brand_soft }).text_color(if has { p.muted } else { p.brand_dark })
+                .when(locked || busy, |d| d.opacity(0.45))
+                .when(!locked && !busy, |d| d.cursor_pointer().hover({ let h = p.surface_hover; move |s| s.bg(h) }))
+                .child(label)
+        };
+
+        // Profile picture: every icon of the game; owned ones can be equipped.
         let query = forms::text(&form.icon_query, cx).to_lowercase();
+        let equipped = profile.settings.icon_id.clone();
+        let owned_icons = self.owned_icons.clone().unwrap_or_default();
+        let icon_count = self.icons.iter().filter(|x| owned_icons.contains(&x.id)).count();
         let icon_tiles = if form.pictures_open {
-            self.icons.iter().filter(|x| format!("{}{}", x.name, x.id).to_lowercase().contains(&query)).map(|x| {
+            let mut list: Vec<&VisualCatalogItem> = self.icons.iter().filter(|x| format!("{}{}", x.name, x.id).to_lowercase().contains(&query)).collect();
+            list.sort_by_key(|x| !owned_icons.contains(&x.id));
+            list.into_iter().map(|x| {
+                let has = owned_icons.contains(&x.id) || x.id == equipped;
                 let chosen = form.icon_id == x.id;
+                let locked = x.id == equipped || chosen;
                 let id = x.id.clone();
-                div().id(SharedString::from(format!("icon-{}", x.id))).relative().flex().flex_col().items_center().justify_center().w(px(96.)).min_h(px(112.)).p(px(8.)).rounded(px(8.)).border_1().cursor_pointer()
+                let toggle = x.id.clone();
+                let mut control = pill(format!("own-icon-{}", x.id), has, locked && has, busy_id == x.id);
+                if !(locked && has) && busy_id != x.id {
+                    control = control.on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_decoration(toggle.clone(), false, cx) }));
+                }
+                div().id(SharedString::from(format!("icon-{}", x.id))).relative().flex().flex_col().items_center().justify_center().w(px(96.)).min_h(px(140.)).p(px(8.)).rounded(px(8.)).border_1()
                     .border_color(if chosen { p.brand } else { p.line }).bg(if chosen { p.brand_soft } else { p.panel })
-                    .hover({ let (b, h) = (p.control_border, p.surface_hover); move |s| if chosen { s } else { s.border_color(b).bg(h) } })
-                    .child(div().size(px(64.)).child(kit::remote_image(&x.image_url, &self.api.base, p)))
-                    .child(div().mt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_center().line_clamp(2).child(clean_name(&x.name)))
+                    .when(has, |d| d.cursor_pointer().hover({ let (b, h) = (p.control_border, p.surface_hover); move |s| if chosen { s } else { s.border_color(b).bg(h) } })
+                        .on_click(cx.listener(move |this, _, _, cx| { if let Some(f) = this.form.as_mut() { f.icon_id = id.clone() } cx.notify() })))
+                    .child(div().size(px(64.)).when(!has, |d| d.opacity(0.4)).child(kit::remote_image(&x.image_url, &self.api.base, p)))
+                    .child(div().mt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_center().line_clamp(2).when(!has, |d| d.text_color(p.muted)).child(clean_name(&x.name)))
+                    .child(control)
                     .when(chosen, |d| d.child(div().absolute().top(px(6.)).right(px(6.)).child(icon("check", 15., p.brand))))
-                    .on_click(cx.listener(move |this, _, _, cx| { if let Some(f) = this.form.as_mut() { f.icon_id = id.clone() } cx.notify() }))
             }).collect::<Vec<_>>()
         } else { Vec::new() };
         let pictures = div().mt(px(28.)).border_t_1().border_color(p.line)
-            .child(fold("fold-icons", t("accounts.profilePicture"), Some(tf("accounts.iconsAvailable", &[("count", &self.icons.len())])), t("common.modify"), form.pictures_open)
+            .child(fold("fold-icons", t("accounts.profilePicture"), Some(tf("accounts.iconsAvailable", &[("count", &icon_count), ("total", &self.icons.len())])), t("common.modify"), form.pictures_open)
                 .on_click(cx.listener(|this, _, _, cx| { if let Some(f) = this.form.as_mut() { f.pictures_open = !f.pictures_open } cx.notify() })))
             .when(form.pictures_open, |d| d.child(div().pb(px(24.))
                 .child(div().flex().justify_end().child(div().w(px(220.)).child(forms::input(&form.icon_query).prefix(icon("search", 16., p.muted)))))
@@ -747,37 +844,46 @@ impl AccountsPage {
         }).collect::<Vec<_>>();
         let emblem_body = match &self.emblems {
             None => div().mt(px(16.)).flex().gap(px(8.)).children((0..6).map(|_| kit::skeleton(p).flex_1().h(px(128.)))),
-            Some(list) if list.is_empty() => div().mt(px(16.)).max_w(px(768.)).min_h(px(160.)).flex().flex_col().items_center().justify_center().rounded(px(8.)).bg(p.tint).text_color(p.muted)
-                .child(icon("award", 28., p.muted)).child(div().mt(px(8.)).text_size(px(12.)).text_color(p.ink).font_weight(FontWeight::BOLD).child(t("accounts.noOwnedEmblems"))),
-            Some(list) => div().mt(px(16.)).flex().flex_wrap().gap(px(8.)).children(list.iter().filter(|e| format!("{}{}", e.name, e.id).to_lowercase().contains(&emblem_query)).map(|e| {
-                let position = form.emblem_ids.iter().position(|x| x == &e.id);
-                let id = e.id.clone();
-                div().id(SharedString::from(format!("emblem-{}", e.id))).relative().flex().flex_col().items_center().justify_center().w(px(124.)).min_h(px(128.)).p(px(8.)).rounded(px(8.)).border_1().cursor_pointer()
-                    .border_color(if position.is_some() { p.brand } else { p.line }).bg(if position.is_some() { p.brand_soft } else { p.panel })
-                    .child(div().size(px(80.)).child(kit::remote_image(&e.image_url, &self.api.base, p)))
-                    .child(div().mt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_center().line_clamp(2).child(clean_name(&e.name)))
-                    .when_some(position, |d, pos| d.child(div().absolute().right(px(8.)).top(px(8.)).size(px(20.)).rounded_full().bg(p.brand).text_color(p.on_brand).text_size(px(9.)).flex().items_center().justify_center().child((pos + 1).to_string())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(f) = this.form.as_mut() {
-                            f.emblem_ids.retain(|x| x != &id);
-                            let target = f.active_slot.min(f.emblem_ids.len());
-                            f.emblem_ids.insert(target, id.clone());
-                            f.emblem_ids.truncate(3);
-                            f.active_slot = (f.active_slot + 1).min(2);
-                        }
-                        cx.notify()
-                    }))
-            })),
+            Some(list) => {
+                let mut list: Vec<&VisualCatalogItem> = list.iter().filter(|e| format!("{}{}", e.name, e.id).to_lowercase().contains(&emblem_query)).collect();
+                list.sort_by_key(|e| !self.owned_emblems.contains(&e.id));
+                div().mt(px(16.)).flex().flex_wrap().gap(px(8.)).children(list.into_iter().map(|e| {
+                    let has = self.owned_emblems.contains(&e.id);
+                    let position = form.emblem_ids.iter().position(|x| x == &e.id);
+                    let id = e.id.clone();
+                    let toggle = e.id.clone();
+                    let mut control = pill(format!("own-emblem-{}", e.id), has, false, busy_id == e.id);
+                    if busy_id != e.id {
+                        control = control.on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.toggle_decoration(toggle.clone(), true, cx) }));
+                    }
+                    div().id(SharedString::from(format!("emblem-{}", e.id))).relative().flex().flex_col().items_center().justify_center().w(px(124.)).min_h(px(156.)).p(px(8.)).rounded(px(8.)).border_1()
+                        .border_color(if position.is_some() { p.brand } else { p.line }).bg(if position.is_some() { p.brand_soft } else { p.panel })
+                        .child(div().size(px(80.)).when(!has, |d| d.opacity(0.4)).child(kit::remote_image(&e.image_url, &self.api.base, p)))
+                        .child(div().mt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_center().line_clamp(2).when(!has, |d| d.text_color(p.muted)).child(clean_name(&e.name)))
+                        .child(control)
+                        .when_some(position, |d, pos| d.child(div().absolute().right(px(8.)).top(px(8.)).size(px(20.)).rounded_full().bg(p.brand).text_color(p.on_brand).text_size(px(9.)).flex().items_center().justify_center().child((pos + 1).to_string())))
+                        .when(has, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(f) = this.form.as_mut() {
+                                f.emblem_ids.retain(|x| x != &id);
+                                let target = f.active_slot.min(f.emblem_ids.len());
+                                f.emblem_ids.insert(target, id.clone());
+                                f.emblem_ids.truncate(3);
+                                f.active_slot = (f.active_slot + 1).min(2);
+                            }
+                            cx.notify()
+                        })))
+                }))
+            }
         };
         let emblems = div().mt(px(28.)).border_t_1().border_color(p.line)
-            .child(fold("fold-emblems", t("accounts.emblems"), None, tf("accounts.selectedOfThree", &[("count", &form.emblem_ids.len())]), form.emblems_open)
+            .child(fold("fold-emblems", t("accounts.emblems"), self.emblems.as_ref().map(|list| tf("accounts.emblemsOwned", &[("count", &self.owned_emblems.len()), ("total", &list.len())])), tf("accounts.selectedOfThree", &[("count", &form.emblem_ids.len())]), form.emblems_open)
                 .on_click(cx.listener(|this, _, _, cx| { if let Some(f) = this.form.as_mut() { f.emblems_open = !f.emblems_open } cx.notify() })))
             .when(form.emblems_open, |d| d.child(div().pb(px(24.))
                 .child(div().flex().justify_end().child(div().w(px(220.)).child(forms::input(&form.emblem_query).prefix(icon("search", 16., p.muted)))))
                 .child(div().mt(px(16.)).flex().gap(px(12.)).max_w(px(768.)).children(slots))
                 .child(emblem_body)));
 
-        div().child(kit::section_intro(t("accounts.identity"), Some(save.into_any_element()), p)).child(fields).child(locale).child(pictures).child(emblems).into_any_element()
+        div().child(kit::section_intro(t("accounts.identity"), Some(save.into_any_element()), p)).child(fields).child(locale).child(premium).child(pictures).child(emblems).into_any_element()
     }
 
     fn render_resources(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -925,7 +1031,7 @@ impl AccountsPage {
                 cx.notify()
             }));
         let mut submit = kit::button("create-submit", Kind::Primary, t(if form.busy { "accounts.creating" } else { "accounts.createAction" }), None, disabled, p);
-        if !disabled { submit = submit.on_click(cx.listener(|this, _, _, cx| this.submit_create(cx))) }
+        if !disabled { submit = submit.on_click(cx.listener(|this, _, window, cx| this.submit_create(window, cx))) }
         let dialog = div().w(px(600.)).rounded(px(12.)).bg(p.panel).p(px(24.)).shadow_2xl().flex().flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().mb(px(24.)).flex().items_start().justify_between().child(div().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).child(t("accounts.create")))
@@ -963,6 +1069,16 @@ impl AccountsPage {
                 .child(confirm));
         Some(modal(dialog, p, window, cx.listener(|this, _, _, cx| { this.deleting = None; cx.notify() })))
     }
+}
+
+/// The account's profile icon, or its initial while the icon is unknown.
+fn avatar(player: &PlayerSummary, size: f32, p: &Palette, base: &str) -> Div {
+    let circle = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
+    if !player.profile_image_url.is_empty() {
+        return circle.child(kit::remote_image(&player.profile_image_url, base, p));
+    }
+    circle.flex().items_center().justify_center().bg(rgb(0xDFE5DC)).text_color(rgb(0x315D50))
+        .text_size(px(size * 0.4)).font_weight(FontWeight::EXTRA_BOLD).child(player.display_name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
 }
 
 fn inventory_skeleton(rows: usize, p: &Palette) -> Div {

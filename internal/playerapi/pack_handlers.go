@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
@@ -42,17 +41,25 @@ func (s packServer) GetPackPowerV1(ctx context.Context, _ *api.PackGetPackPowerV
 	if err != nil {
 		return nil, status.Error(codes.Internal, "local pack state unavailable")
 	}
-	response := &api.PackGetPackPowerV1_Types_Response{}
-	for _, setting := range s.master.HomeSettings().PackPowers {
-		amount := int64(0)
-		updated := time.Now()
-		if setting.ID == "PACK_POWER_NORMAL" {
-			amount = state.Power
-			updated = state.PowerUpdatedAt
+	return &api.PackGetPackPowerV1_Types_Response{PackPowers: packPowers(s.master, state)}, nil
+}
+
+// packPowers reports the normal pack stamina and, while the player holds the
+// premium pass, the stamina it grants. Without the pass the official server
+// lists only the normal one.
+func packPowers(master *catalog.Catalog, state store.PackState) []*packpb.PackPower {
+	var result []*packpb.PackPower
+	for _, setting := range master.HomeSettings().PackPowers {
+		amount, updated := state.Power, state.PowerUpdatedAt
+		if len(setting.PassIDs) > 0 {
+			if !state.Premium {
+				continue
+			}
+			amount, updated = state.PremiumPower, state.PremiumUpdatedAt
 		}
-		response.PackPowers = append(response.PackPowers, &packpb.PackPower{Amount: amount, LastAutoHealedAt: timestamppb.New(updated), AutoHealLimit: setting.AutoHealLimit, HealSecPerPower: setting.HealSecondsPerPower, ManualHealLimit: setting.PokeGoldUseLimit, PackPowerId: setting.ID})
+		result = append(result, &packpb.PackPower{Amount: amount, LastAutoHealedAt: timestamppb.New(updated), AutoHealLimit: setting.AutoHealLimit, HealSecPerPower: setting.HealSecondsPerPower, ManualHealLimit: setting.PokeGoldUseLimit, PackPowerId: setting.ID})
 	}
-	return response, nil
+	return result
 }
 
 func (s packServer) GetDetailV2(_ context.Context, request *api.PackGetDetailV2_Types_Request) (*api.PackGetDetailV2_Types_Response, error) {
@@ -117,7 +124,11 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 	if requested != 1 && requested != 10 {
 		return nil, status.Error(codes.InvalidArgument, "amount must be ONE or TEN")
 	}
-	opening, replayed, err := s.packs.Open(ctx, packlab.OpenInput{PlayerID: resolved.ID, TransactionID: request.GetTransactionId(), ProductID: request.GetProductId(), RequestedCount: requested, Share: request.GetDoShare()})
+	var chargers uint64
+	for _, charger := range request.GetHealItems().GetChargers() {
+		chargers += charger.GetAmount()
+	}
+	opening, replayed, err := s.packs.Open(ctx, packlab.OpenInput{PlayerID: resolved.ID, TransactionID: request.GetTransactionId(), ProductID: request.GetProductId(), RequestedCount: requested, Share: request.GetDoShare(), HealPokeGold: request.GetHealItems().GetVcAmount(), HealChargers: int64(chargers)})
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrInsufficientResources):
@@ -185,15 +196,8 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 	}
 	response.ItemAcquisitionResult = packPurchaseAcquisition(profile, acquired, acquiredCardCounts, opening, cardLanguage)
 	applyCardDrops(response.ItemAcquisitionResult, drops, profile)
-	state, err := s.packs.State(ctx, resolved.ID)
-	if err == nil {
-		for _, setting := range s.master.HomeSettings().PackPowers {
-			amount := int64(0)
-			if setting.ID == "PACK_POWER_NORMAL" {
-				amount = state.Power
-			}
-			response.PackPowers = append(response.PackPowers, &packpb.PackPower{Amount: amount, LastAutoHealedAt: timestamppb.New(state.PowerUpdatedAt), AutoHealLimit: setting.AutoHealLimit, HealSecPerPower: setting.HealSecondsPerPower, ManualHealLimit: setting.PokeGoldUseLimit, PackPowerId: setting.ID})
-		}
+	if state, err := s.packs.State(ctx, resolved.ID); err == nil {
+		response.PackPowers = packPowers(s.master, state)
 	}
 	return response, nil
 }

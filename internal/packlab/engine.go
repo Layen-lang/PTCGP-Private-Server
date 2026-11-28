@@ -29,6 +29,10 @@ type OpenInput struct {
 	PlayerID, TransactionID, ProductID string
 	RequestedCount                     int
 	Share                              bool
+	// HealPokeGold and HealChargers are the Poké Gold and pack hourglasses
+	// the game spends to recharge pack stamina before opening
+	// (PackShopPurchaseV2 heal_items).
+	HealPokeGold, HealChargers int64
 }
 
 type PreviewInput struct {
@@ -173,7 +177,11 @@ func (e *Engine) Open(ctx context.Context, input OpenInput) (store.PackOpening, 
 		CeilPointReward: product.OneCeilPoints * int64(len(packs)), ShineDustReward: shineDustPerReturnedPack * int64(len(packs)), Packs: packs,
 	}
 	maximum, period := e.packPowerSettings()
-	return e.state.CommitPackOpening(ctx, store.CommitPackOpening{Opening: opening, CeilGroup: pack.CeilGroupID, Share: input.Share, MaxPower: maximum, HealPeriod: period})
+	heal, err := e.packPowerHeal(input.HealPokeGold, input.HealChargers)
+	if err != nil {
+		return store.PackOpening{}, false, err
+	}
+	return e.state.CommitPackOpening(ctx, store.CommitPackOpening{Opening: opening, CeilGroup: pack.CeilGroupID, Share: input.Share, MaxPower: maximum, HealPeriod: period, Heal: heal, Premium: e.PremiumPower()})
 }
 
 func (e *Engine) History(ctx context.Context, playerID string, limit int) ([]store.PackOpening, error) {
@@ -182,7 +190,12 @@ func (e *Engine) History(ctx context.Context, playerID string, limit int) ([]sto
 
 func (e *Engine) State(ctx context.Context, playerID string) (store.PackState, error) {
 	maximum, period := e.packPowerSettings()
-	return e.state.PackState(ctx, playerID, maximum, period)
+	state, err := e.state.PackState(ctx, playerID, maximum, period)
+	if err != nil {
+		return store.PackState{}, err
+	}
+	state.Premium, state.PremiumPower, state.PremiumUpdatedAt, err = e.state.PremiumPackState(ctx, playerID, e.PremiumPower())
+	return state, err
 }
 
 func (e *Engine) SetPokeGold(ctx context.Context, playerID string, quantity int64) error {
@@ -681,6 +694,21 @@ func seedFor(rule store.PackRule) (int64, error) {
 	return int64(binary.LittleEndian.Uint64(data[:])), nil
 }
 
+// PremiumPower is the pack stamina granted by a pass (the premium pass), from
+// the PackPower.json entry that lists PassIDs.
+func (e *Engine) PremiumPower() store.PremiumPower {
+	return PremiumPower(e.catalog)
+}
+
+// PremiumPower converts the catalog's pass stamina for the store.
+func PremiumPower(master *catalog.Catalog) store.PremiumPower {
+	power, ok := master.PassPackPower()
+	if !ok {
+		return store.PremiumPower{}
+	}
+	return store.PremiumPower{ID: power.ID, PassIDs: power.PassIDs, Max: power.AutoHealLimit, Period: time.Duration(power.HealSecondsPerPower) * time.Second}
+}
+
 func (e *Engine) packPowerSettings() (int64, time.Duration) {
 	for _, power := range e.catalog.HomeSettings().PackPowers {
 		if power.ID == "PACK_POWER_NORMAL" {
@@ -688,6 +716,41 @@ func (e *Engine) packPowerSettings() (int64, time.Duration) {
 		}
 	}
 	return 2, 12 * time.Hour
+}
+
+// packPowerHeal converts the recharge items of a purchase into recharge time,
+// using PackPower.json (HealSecondsPerPokeGold, PokeGoldUseLimit) and
+// PackPowerCharger.json (RecoveryDuration).
+func (e *Engine) packPowerHeal(pokeGold, chargers int64) (store.PackPowerHeal, error) {
+	if pokeGold < 0 || chargers < 0 {
+		return store.PackPowerHeal{}, invalid("recharge amounts must be non-negative")
+	}
+	heal := store.PackPowerHeal{PokeGold: pokeGold, ChargerAmount: chargers}
+	perGold, goldLimit := int64(7200), int64(0)
+	for _, power := range e.catalog.HomeSettings().PackPowers {
+		if power.ID == "PACK_POWER_NORMAL" {
+			if power.HealSecondsPerPokeGold > 0 {
+				perGold = power.HealSecondsPerPokeGold
+			}
+			goldLimit = power.PokeGoldUseLimit
+		}
+	}
+	if goldLimit > 0 && pokeGold > goldLimit {
+		return store.PackPowerHeal{}, invalid("at most %d Poké Gold can recharge pack stamina at once", goldLimit)
+	}
+	perCharger := int64(3600)
+	if chargers > 0 {
+		available := e.catalog.PackChargers()
+		if len(available) == 0 {
+			return store.PackPowerHeal{}, invalid("no pack hourglass is defined")
+		}
+		heal.ChargerID = available[0].ID
+		if available[0].RecoverySeconds > 0 {
+			perCharger = available[0].RecoverySeconds
+		}
+	}
+	heal.Duration = time.Duration(pokeGold*perGold+chargers*perCharger) * time.Second
+	return heal, nil
 }
 
 func normalizedRequestedCount(value int) int {

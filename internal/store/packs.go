@@ -38,6 +38,11 @@ type PackRule struct {
 type PackState struct {
 	Power, PokeGold int64
 	PowerUpdatedAt  time.Time
+	// Premium is set while the player holds the pass granting the premium
+	// stamina (PremiumPower points, recharging since PremiumUpdatedAt).
+	Premium          bool
+	PremiumPower     int64
+	PremiumUpdatedAt time.Time
 }
 
 type OpeningPack struct {
@@ -56,12 +61,23 @@ type PackOpening struct {
 	CreatedAt                                            time.Time
 }
 
+// PackPowerHeal recharges pack stamina before an opening: Duration of
+// recharge time bought with PokeGold and ChargerAmount hourglasses.
+type PackPowerHeal struct {
+	PokeGold, ChargerAmount int64
+	ChargerID               string
+	Duration                time.Duration
+}
+
 type CommitPackOpening struct {
-	Opening                 PackOpening
-	CeilGroup               string
-	Share                   bool
-	MaxPower                int64
-	HealPeriod              time.Duration
+	Heal       PackPowerHeal
+	Opening    PackOpening
+	CeilGroup  string
+	Share      bool
+	MaxPower   int64
+	HealPeriod time.Duration
+	// Premium is the pass stamina, spent before the normal one.
+	Premium                 PremiumPower
 	SpecialPackTicketID     string
 	SpecialPackTicketAmount int64
 	SpecialPackRightWeekKey string
@@ -285,14 +301,18 @@ func (s *Store) SetPokeGold(ctx context.Context, playerID string, quantity int64
 	if quantity < 0 {
 		return fmt.Errorf("poke gold must be non-negative")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=? WHERE player_id=?`, quantity, playerID)
-	if err != nil {
+	// Sets the free Poké Gold; the paid amount is kept.
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM player_pack_state WHERE player_id=?`, playerID).Scan(&exists); err != nil {
 		return fmt.Errorf("set poke gold: %w", err)
 	}
-	if count, _ := result.RowsAffected(); count != 1 {
+	if exists != 1 {
 		return fmt.Errorf("%w: player %q", ErrNotFound, playerID)
 	}
-	return nil
+	if err := s.SetCurrency(ctx, playerID, PokeGoldFreeID, quantity); err != nil {
+		return fmt.Errorf("set poke gold: %w", err)
+	}
+	return s.SyncPokeGold(ctx, playerID)
 }
 
 func (s *Store) ExchangePackPoints(ctx context.Context, playerID, transactionID, groupID, cardID string, amount, unitCost int64) (int64, bool, error) {
@@ -397,21 +417,41 @@ func (s *Store) CommitPackOpening(ctx context.Context, input CommitPackOpening) 
 		}
 	}
 	if !opening.Free {
-		var power, pokeGold, updated int64
-		if err := tx.QueryRowContext(ctx, `SELECT pack_power,poke_gold,pack_power_updated_at FROM player_pack_state WHERE player_id=?`, opening.PlayerID).Scan(&power, &pokeGold, &updated); err != nil {
+		cost, err := spendPremiumPower(ctx, tx, opening.PlayerID, input.Premium, opening.PowerCost, now)
+		if err != nil {
+			return PackOpening{}, false, err
+		}
+		var power, updated int64
+		if err := tx.QueryRowContext(ctx, `SELECT pack_power,pack_power_updated_at FROM player_pack_state WHERE player_id=?`, opening.PlayerID).Scan(&power, &updated); err != nil {
 			return PackOpening{}, false, fmt.Errorf("load pack resources: %w", err)
 		}
-		power, _ = regeneratedPower(power, time.Unix(updated, 0).UTC(), now, input.MaxPower, input.HealPeriod)
-		remaining := opening.PowerCost
-		usedPower := minInt64(power, remaining)
-		power -= usedPower
-		remaining -= usedPower
-		if remaining > pokeGold {
+		power, anchor := chargedPower(power, time.Unix(updated, 0).UTC(), now, input.MaxPower, input.HealPeriod, input.Heal.Duration)
+		if power < cost {
 			return PackOpening{}, false, ErrInsufficientResources
 		}
-		pokeGold -= remaining
-		if _, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET pack_power=?,pack_power_updated_at=?,poke_gold=? WHERE player_id=?`, power, now.Unix(), pokeGold, opening.PlayerID); err != nil {
+		wasFull := power >= input.MaxPower
+		power -= cost
+		if wasFull && power < input.MaxPower {
+			// Recharging starts when the stamina drops below its limit.
+			anchor = now
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET pack_power=?,pack_power_updated_at=? WHERE player_id=?`, power, anchor.Unix(), opening.PlayerID); err != nil {
 			return PackOpening{}, false, err
+		}
+		if err := spendPokeGold(ctx, tx, opening.PlayerID, input.Heal.PokeGold); err != nil {
+			if errors.Is(err, ErrInsufficientInventory) {
+				return PackOpening{}, false, ErrInsufficientResources
+			}
+			return PackOpening{}, false, err
+		}
+		if input.Heal.ChargerAmount > 0 {
+			result, err := tx.ExecContext(ctx, `UPDATE player_items SET quantity=quantity-? WHERE player_id=? AND item_kind='pack_power_charger' AND item_id=? AND quantity>=?`, input.Heal.ChargerAmount, opening.PlayerID, input.Heal.ChargerID, input.Heal.ChargerAmount)
+			if err != nil {
+				return PackOpening{}, false, err
+			}
+			if changed, _ := result.RowsAffected(); changed != 1 {
+				return PackOpening{}, false, ErrInsufficientResources
+			}
 		}
 	}
 	if err := insertPackOpening(ctx, tx, &opening, now); err != nil {
@@ -605,9 +645,112 @@ func regeneratedPower(value int64, updatedAt, now time.Time, maximum int64, peri
 	return value, updatedAt.Add(time.Duration(steps) * period)
 }
 
+// chargedPower regenerates pack stamina up to its limit, then adds the bought
+// recharge time. Bought time also counts the progress toward the next point
+// and can exceed the limit, as when opening ten packs at once. It returns the
+// stamina and the time its current recharge started.
+func chargedPower(value int64, updatedAt, now time.Time, maximum int64, period, heal time.Duration) (int64, time.Time) {
+	value, anchor := regeneratedPower(value, updatedAt, now, maximum, period)
+	if value >= maximum || anchor.After(now) {
+		anchor = now
+	}
+	if heal <= 0 || period <= 0 {
+		return value, anchor
+	}
+	total := now.Sub(anchor) + heal
+	value += int64(total / period)
+	return value, now.Add(-(total % period))
+}
+
+// spendPremiumPower spends the premium pass stamina first, as its
+// ConsumePriority says, and returns the cost left for the normal stamina.
+func spendPremiumPower(ctx context.Context, tx *sql.Tx, playerID string, premium PremiumPower, cost int64, now time.Time) (int64, error) {
+	if cost <= 0 {
+		return cost, nil
+	}
+	active, err := holdsAnyPass(ctx, tx, playerID, premium.PassIDs)
+	if err != nil || !active {
+		return cost, err
+	}
+	var power, updated int64
+	if err := tx.QueryRowContext(ctx, `SELECT premium_pack_power,premium_pack_power_updated_at FROM player_pack_state WHERE player_id=?`, playerID).Scan(&power, &updated); err != nil {
+		return 0, fmt.Errorf("load premium pack stamina: %w", err)
+	}
+	power, anchor := regeneratedPower(power, time.Unix(updated, 0).UTC(), now, premium.Max, premium.Period)
+	used := minInt64(power, cost)
+	if used == 0 {
+		return cost, nil
+	}
+	if power >= premium.Max {
+		// Recharging starts when the stamina drops below its limit.
+		anchor = now
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET premium_pack_power=?,premium_pack_power_updated_at=? WHERE player_id=?`, power-used, anchor.Unix(), playerID); err != nil {
+		return 0, fmt.Errorf("spend premium pack stamina: %w", err)
+	}
+	return cost - used, nil
+}
+
 func minInt64(a, b int64) int64 {
 	if a < b {
 		return a
 	}
 	return b
+}
+
+// WalletPokeGold returns the free and paid Poké Gold shown by the wallet REST
+// endpoint. A server bound to an emulator serves the profile selected for that
+// serial, as gRPC authorization does; otherwise the profile is found from the
+// device behind the BaaS user identifier (BaaSUserID). found is false when no
+// profile matches.
+func (s *Store) WalletPokeGold(ctx context.Context, emulatorSerial, baasUserID string) (PokeGoldBalance, bool, error) {
+	if emulatorSerial == "" {
+		return s.PokeGoldForBaaSUser(ctx, baasUserID)
+	}
+	var playerID string
+	err := s.db.QueryRowContext(ctx, `SELECT player_id FROM emulator_profiles WHERE serial=? AND active=1 AND player_id IS NOT NULL`, emulatorSerial).Scan(&playerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PokeGoldBalance{}, false, nil
+	}
+	if err != nil {
+		return PokeGoldBalance{}, false, fmt.Errorf("load emulator profile: %w", err)
+	}
+	return s.pokeGoldBalance(ctx, playerID)
+}
+
+// PokeGoldForBaaSUser returns the Poké Gold of the profile that the device
+// behind a BaaS user identifier plays (BaaSUserID).
+func (s *Store) PokeGoldForBaaSUser(ctx context.Context, baasUserID string) (PokeGoldBalance, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT device_account,COALESCE(authorized_player_id,'') FROM devices`)
+	if err != nil {
+		return PokeGoldBalance{}, false, fmt.Errorf("list devices: %w", err)
+	}
+	var device, authorized string
+	for rows.Next() {
+		var account, player string
+		if err := rows.Scan(&account, &player); err != nil {
+			rows.Close()
+			return PokeGoldBalance{}, false, err
+		}
+		if BaaSUserID(account) == baasUserID {
+			device, authorized = account, player
+			break
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return PokeGoldBalance{}, false, err
+	}
+	if device == "" {
+		return PokeGoldBalance{}, false, nil
+	}
+	playerID := authorized
+	if active, err := s.ActivePlayer(ctx, device); err == nil {
+		playerID = active.ID
+	} else if !errors.Is(err, ErrNotFound) {
+		return PokeGoldBalance{}, false, err
+	}
+	if playerID == "" {
+		return PokeGoldBalance{}, false, nil
+	}
+	return s.pokeGoldBalance(ctx, playerID)
 }

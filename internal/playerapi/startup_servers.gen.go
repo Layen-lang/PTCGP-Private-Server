@@ -29,14 +29,6 @@ func (startupFaveServer) InsightV1(context.Context, *api.FaveInsightV1_Types_Req
 	return &api.FaveInsightV1_Types_Response{}, nil
 }
 
-type startupPassServer struct {
-	api.UnimplementedPassServer
-}
-
-func (startupPassServer) GetEntitlementsV1(context.Context, *api.PassGetEntitlementsV1_Types_Request) (*api.PassGetEntitlementsV1_Types_Response, error) {
-	return &api.PassGetEntitlementsV1_Types_Response{}, nil
-}
-
 type startupComebackPlayerServer struct {
 	api.UnimplementedComebackPlayerServer
 	players *player.Manager
@@ -280,7 +272,6 @@ type startupTrophyServer struct {
 
 func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Manager) {
 	api.RegisterFaveServer(server, startupFaveServer{})
-	api.RegisterPassServer(server, startupPassServer{})
 	api.RegisterComebackPlayerServer(server, startupComebackPlayerServer{players: players})
 	api.RegisterWebviewServer(server, startupWebviewServer{})
 	api.RegisterFeedServer(server, startupFeedServer{players: players})

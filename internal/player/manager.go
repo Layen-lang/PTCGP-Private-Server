@@ -68,6 +68,8 @@ type Change struct {
 	Cards       map[string]int64
 	Currencies  map[string]int64
 	Items       map[string]int64
+	// ProfileDecorations grants (1) or removes (0) profile icons and emblems.
+	ProfileDecorations map[string]int64
 }
 
 type CardExchangeInput struct {
@@ -244,6 +246,11 @@ func (m *Manager) Catalog() CatalogView {
 }
 func (m *Manager) HomeSettings() catalog.HomeSettings                  { return m.catalog.HomeSettings() }
 func (m *Manager) Players(ctx context.Context) ([]store.Player, error) { return m.state.Players(ctx) }
+
+// PlayerIconIDs returns the equipped profile icon of every player.
+func (m *Manager) PlayerIconIDs(ctx context.Context) (map[string]string, error) {
+	return m.state.PlayerIconIDs(ctx)
+}
 func (m *Manager) ProfileSummary(ctx context.Context, playerID string) (ProfileSummary, error) {
 	value, err := m.state.PlayerProfileSummary(ctx, playerID)
 	if err != nil {
@@ -381,6 +388,18 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (store.Player, 
 	switch input.Preset {
 	case "", "empty":
 		created, err = m.state.CreatePlayerWithSettings(ctx, name, input.Level, input.Experience, false, language, country)
+		if err == nil {
+			// A blank account owns only the game's starter profile icons. The
+			// starter cosmetics stay a first-login delivery.
+			for _, id := range starterIconIDs {
+				if _, lookupErr := m.catalog.Cosmetic(id); lookupErr != nil {
+					return store.Player{}, fmt.Errorf("starter icon %q is unavailable", id)
+				}
+				if err = m.state.SetProfileDecoration(ctx, created.ID, id, 1); err != nil {
+					return store.Player{}, fmt.Errorf("grant starter icons: %w", err)
+				}
+			}
+		}
 	case "complete":
 		quantity := input.CardQuantity
 		if quantity == 0 {
@@ -396,7 +415,76 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (store.Player, 
 	if err != nil {
 		return store.Player{}, err
 	}
+	if err := m.equipRandomIcon(ctx, created.ID, input.Preset == "complete"); err != nil {
+		return store.Player{}, fmt.Errorf("choose profile icon: %w", err)
+	}
+	if input.Preset == "complete" {
+		// A complete account also holds the premium pass.
+		if err := m.SetPremiumPass(ctx, created.ID, true); err != nil {
+			return store.Player{}, fmt.Errorf("grant premium pass: %w", err)
+		}
+	}
 	return created, nil
+}
+
+// PremiumPassID is the pass of Pass.json: premium pack stamina and premium
+// missions.
+const PremiumPassID = "PREMIUM_PASS"
+
+// Passes lists the passes the player holds.
+func (m *Manager) Passes(ctx context.Context, playerID string) ([]store.PassSubscription, error) {
+	return m.state.Passes(ctx, playerID)
+}
+
+// HasPremiumPass reports whether the player holds the premium pass.
+func (m *Manager) HasPremiumPass(ctx context.Context, playerID string) (bool, error) {
+	return m.state.HoldsAnyPass(ctx, playerID, []string{PremiumPassID})
+}
+
+// SetPremiumPass grants or removes the premium pass. A new subscription
+// starts with one premium pack ready, like the first day of the pass.
+func (m *Manager) SetPremiumPass(ctx context.Context, playerID string, active bool) error {
+	if _, err := m.state.Player(ctx, playerID); err != nil {
+		return err
+	}
+	premium := store.PremiumPower{}
+	if power, ok := m.catalog.PassPackPower(); ok {
+		premium = store.PremiumPower{ID: power.ID, PassIDs: power.PassIDs, Max: power.AutoHealLimit, Period: time.Duration(power.HealSecondsPerPower) * time.Second}
+	}
+	return m.state.SetPass(ctx, playerID, PremiumPassID, active, premium, 1)
+}
+
+// requirePasses rejects premium missions while the player has no pass.
+func (m *Manager) requirePasses(ctx context.Context, playerID, id string, passIDs []string) error {
+	if len(passIDs) == 0 {
+		return nil
+	}
+	held, err := m.state.HoldsAnyPass(ctx, playerID, passIDs)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return validation("mission %q requires the premium pass", id)
+	}
+	return nil
+}
+
+// equipRandomIcon gives a new account a random profile icon among the ones
+// it owns: the starter icons, or every icon for a complete account.
+func (m *Manager) equipRandomIcon(ctx context.Context, playerID string, complete bool) error {
+	candidates := starterIconIDs
+	if complete {
+		candidates = nil
+		for _, value := range m.catalog.Cosmetics() {
+			if value.Kind == catalog.CosmeticProfileDecoration && value.Variant == 0 {
+				candidates = append(candidates, value.ID)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	return m.state.SetProfileIcon(ctx, playerID, candidates[mathrand.IntN(len(candidates))])
 }
 
 func (m *Manager) completeInventory(cardQuantity int64) store.InitialInventory {
@@ -517,8 +605,9 @@ func (m *Manager) Apply(ctx context.Context, playerID string, change Change) err
 		if err := m.state.SetCurrency(ctx, playerID, id, quantity); err != nil {
 			return err
 		}
-		if id == "POKEGOLD_FREE" || id == "POKEGOLD_PAID" {
-			if err := m.state.SetPokeGold(ctx, playerID, quantity); err != nil {
+		if id == store.PokeGoldFreeID || id == store.PokeGoldPaidID {
+			// The spendable balance is always free + paid.
+			if err := m.state.SyncPokeGold(ctx, playerID); err != nil {
 				return err
 			}
 		}
@@ -532,6 +621,18 @@ func (m *Manager) Apply(ctx context.Context, playerID string, change Change) err
 			return validation("%v", err)
 		}
 		if err := m.state.SetItem(ctx, playerID, string(item.Kind), id, quantity); err != nil {
+			return err
+		}
+	}
+	for id, quantity := range change.ProfileDecorations {
+		if quantity < 0 || quantity > 1 {
+			return validation("profile decoration %q quantity must be 0 or 1", id)
+		}
+		definition, err := m.catalog.Cosmetic(id)
+		if err != nil || definition.Kind != catalog.CosmeticProfileDecoration {
+			return validation("unknown profile icon or emblem %q", id)
+		}
+		if err := m.state.SetProfileDecoration(ctx, playerID, id, quantity); err != nil {
 			return err
 		}
 	}
@@ -673,6 +774,14 @@ func (m *Manager) GrantStarterInventory(ctx context.Context, playerID string) ([
 		icon, err := m.catalog.Cosmetic(id)
 		if err != nil || icon.Kind != catalog.CosmeticProfileDecoration || icon.Variant != 0 {
 			return nil, fmt.Errorf("starter icon %q is unavailable", id)
+		}
+		// Accounts created from the desktop already own the starter icons.
+		owned, err := m.state.OwnsProfileDecoration(ctx, playerID, id)
+		if err != nil {
+			return nil, err
+		}
+		if owned {
+			continue
 		}
 		changes = append(changes, store.ShopInventoryChange{Kind: "profile_decoration", ID: id, Amount: 1})
 	}
@@ -1171,6 +1280,9 @@ func (m *Manager) ClaimMissions(ctx context.Context, playerID string, missionIDs
 		if err != nil {
 			return nil, nil, validation("%v", err)
 		}
+		if err := m.requirePasses(ctx, playerID, mission.ID, mission.PassIDs); err != nil {
+			return nil, nil, err
+		}
 		claim := store.MissionClaim{ID: mission.ID}
 		for _, rewardID := range mission.RewardIDs {
 			reward, err := m.catalog.MissionReward(rewardID)
@@ -1208,6 +1320,9 @@ func (m *Manager) ClaimMissionGroupSteps(ctx context.Context, playerID string, s
 		step, err := m.catalog.MissionGroupRewardStep(stepID)
 		if err != nil {
 			return nil, validation("%v", err)
+		}
+		if err := m.requirePasses(ctx, playerID, step.ID, step.PassIDs); err != nil {
+			return nil, err
 		}
 		change, err := m.rewardChange(step.ItemType, step.ItemID, step.Amount, PresentRouteOverflowMission)
 		if err != nil {
@@ -1292,6 +1407,15 @@ func (m *Manager) SaveProfileSummary(ctx context.Context, playerID, nickname, ic
 	icon, err := m.catalog.Cosmetic(iconID)
 	if err != nil || icon.Kind != catalog.CosmeticProfileDecoration || icon.Variant != 0 {
 		return ProfileSummary{}, validation("unknown profile icon %q", iconID)
+	}
+	if iconID != current.Settings.IconID {
+		owned, err := m.state.OwnsProfileDecoration(ctx, playerID, iconID)
+		if err != nil {
+			return ProfileSummary{}, err
+		}
+		if !owned {
+			return ProfileSummary{}, validation("profile icon %q is not owned", iconID)
+		}
 	}
 	if messageID == "" {
 		messageID = current.Settings.MessageID

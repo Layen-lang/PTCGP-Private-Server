@@ -170,12 +170,13 @@ func masterDataTables() map[string][]map[string]any {
 		"SoloStepupBattle.json":              empty,
 		"SoloRandomBattle.json":              empty,
 		"SoloEventBattle.json":               empty,
-		"ActivityMissions.json":              empty,
+		"ActivityMissions.json":              {{"ID": "MI_PREMIUM_TEST", "AffiliationID": "MI_GR_PREMIUM_01", "RewardIDs": []string{"RW_PREMIUM_TEST"}}},
 		"CardMissions.json":                  empty,
-		"MissionReward.json":                 empty,
+		"MissionReward.json":                 {{"RewardID": "RW_PREMIUM_TEST", "ItemID": "SHOPTICKET", "ItemType": 7, "Amount": 1}},
 		"MissionGroupRewardStep.json":        empty,
+		"MissionGroups.json":                 {{"ID": "MI_GR_PREMIUM_01", "PassIDs": []string{"PREMIUM_PASS"}}},
 		"ProfileMessage.json":                {{"ID": "PROFILE_MESSAGE_1", "MessageMSID": "MESSAGE  (Ready to play!)"}},
-		"PackPower.json":                     {{"PackPowerID": "PACK_POWER", "AutoHealLimit": 2, "HealSecondsPerPower": 43200, "PokeGoldUseLimit": 10}},
+		"PackPower.json":                     {{"PackPowerID": "PACK_POWER", "AutoHealLimit": 2, "HealSecondsPerPower": 43200, "PokeGoldUseLimit": 10, "ConsumePriority": 2}, {"PackPowerID": "PACK_POWER_PREMIUM", "AutoHealLimit": 2, "HealSecondsPerPower": 86400, "PassIDs": []string{"PREMIUM_PASS"}, "ConsumePriority": 1}},
 		"AgreementSetting.json":              {{"AgreementKey": 0, "AgreementVersion": "1"}, {"AgreementKey": 1, "AgreementVersion": "1"}, {"AgreementKey": 2, "AgreementVersion": "1"}},
 	}
 }

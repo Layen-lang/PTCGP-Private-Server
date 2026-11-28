@@ -131,6 +131,145 @@ func TestWalletContractContainsAllZeroBalanceMarkets(t *testing.T) {
 	}
 }
 
+func TestWalletReportsTheActiveProfilePokeGold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	const device = "FIXTUREDEVICE001"
+	profile, _, err := state.EnsurePlayer(ctx, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetPokeGold(ctx, profile.ID, 99999); err != nil {
+		t.Fatal(err)
+	}
+	h := New(state, slog.New(slog.NewTextHandler(io.Discard, nil)), testprofile.Baseline())
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "https://baas.local/vcm/v1/users/"+store.BaaSUserID(device)+"/wallets/split", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", res.Code, res.Body.String())
+	}
+	var wallets []struct {
+		Balance struct {
+			Free  int64 `json:"free"`
+			Total int64 `json:"total"`
+		} `json:"balance"`
+		Market              string `json:"market"`
+		VirtualCurrencyName string `json:"virtualCurrencyName"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &wallets); err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, wallet := range wallets {
+		total += wallet.Balance.Total
+		if wallet.Market == "GOOGLE" && wallet.VirtualCurrencyName == "gold-free" && (wallet.Balance.Free != 99999 || wallet.Balance.Total != 99999) {
+			t.Fatalf("Google free wallet = %+v, want 99999", wallet)
+		}
+	}
+	if total != 99999 {
+		t.Fatalf("Poké Gold counted %d times over wallets, want a single 99999", total)
+	}
+}
+
+func TestEmulatorWalletReportsTheSelectedProfilePokeGold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	selected, err := state.CreatePlayer(ctx, "Ondine", 1, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetPokeGold(ctx, selected.ID, 99999); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SelectEmulatorPlayer(ctx, "127.0.0.1:5555", selected.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	h := New(state, slog.New(slog.NewTextHandler(io.Discard, nil)), testprofile.Baseline(), WithEmulatorSerial("127.0.0.1:5555"))
+	res := httptest.NewRecorder()
+	// The SDK's BaaS user is not linked to the profile in emulator mode.
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "https://baas.local/vcm/v1/users/00000000feedbeef/wallets/split", nil))
+	var wallets []struct {
+		Balance struct {
+			Total int64 `json:"total"`
+		} `json:"balance"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &wallets); err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, wallet := range wallets {
+		total += wallet.Balance.Total
+	}
+	if total != 99999 {
+		t.Fatalf("wallet total = %d, want 99999; body=%s", total, res.Body.String())
+	}
+}
+
+func TestWalletSeparatesFreeAndPaidPokeGold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	selected, err := state.CreatePlayer(ctx, "Ondine", 1, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetCurrency(ctx, selected.ID, store.PokeGoldPaidID, 3600); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetPokeGold(ctx, selected.ID, 99999); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SelectEmulatorPlayer(ctx, "127.0.0.1:5555", selected.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	h := New(state, slog.New(slog.NewTextHandler(io.Discard, nil)), testprofile.Baseline(), WithEmulatorSerial("127.0.0.1:5555"))
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "https://baas.local/vcm/v1/users/00000000feedbeef/wallets/split", nil))
+	var wallets []struct {
+		Balance struct {
+			Free  int64 `json:"free"`
+			Total int64 `json:"total"`
+			Paid  []struct {
+				Code  string `json:"code"`
+				Total int64  `json:"total"`
+			} `json:"paid"`
+		} `json:"balance"`
+		Market              string `json:"market"`
+		VirtualCurrencyName string `json:"virtualCurrencyName"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &wallets); err != nil {
+		t.Fatal(err)
+	}
+	var free, paid, total int64
+	for _, wallet := range wallets {
+		free += wallet.Balance.Free
+		total += wallet.Balance.Total
+		for _, entry := range wallet.Balance.Paid {
+			if entry.Code == "" || wallet.VirtualCurrencyName != "gold-paid" || wallet.Market != "GOOGLE" {
+				t.Fatalf("paid entry on %s/%s = %+v", wallet.VirtualCurrencyName, wallet.Market, entry)
+			}
+			paid += entry.Total
+		}
+	}
+	if free != 99999 || paid != 3600 || total != 99999+3600 {
+		t.Fatalf("wallet free=%d paid=%d total=%d; body=%s", free, paid, total, res.Body.String())
+	}
+}
+
 func TestVCMPurchaseReconciliationContractsReturnEmptyArrays(t *testing.T) {
 	t.Parallel()
 	state, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))

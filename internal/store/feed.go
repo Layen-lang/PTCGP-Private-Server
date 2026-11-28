@@ -274,12 +274,8 @@ func (s *Store) HealChallengePower(ctx context.Context, playerID, chargerID stri
 		}
 	}
 	if pokeGoldAmount > 0 {
-		result, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=poke_gold-? WHERE player_id=? AND poke_gold>=?`, pokeGoldAmount, playerID, pokeGoldAmount)
-		if err != nil {
+		if err := spendPokeGold(ctx, tx, playerID, pokeGoldAmount); err != nil {
 			return ChallengeState{}, err
-		}
-		if changed, _ := result.RowsAffected(); changed != 1 {
-			return ChallengeState{}, ErrInsufficientInventory
 		}
 	}
 	state.UpdatedAt = state.UpdatedAt.Add(-(time.Duration(chargerAmount)*time.Hour + time.Duration(pokeGoldAmount)*2*time.Hour))

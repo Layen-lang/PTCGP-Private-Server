@@ -54,12 +54,11 @@ func (s *Store) HealTradePower(ctx context.Context, playerID, chargerID string, 
 		}
 	}
 	if pokeGoldAmount > 0 {
-		result, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=poke_gold-? WHERE player_id=? AND poke_gold>=?`, pokeGoldAmount, playerID, pokeGoldAmount)
-		if err != nil {
+		if err := spendPokeGold(ctx, tx, playerID, pokeGoldAmount); err != nil {
+			if errors.Is(err, ErrInsufficientInventory) {
+				return TradeState{}, fmt.Errorf("%w: poke gold", ErrInsufficientInventory)
+			}
 			return TradeState{}, err
-		}
-		if changed, _ := result.RowsAffected(); changed != 1 {
-			return TradeState{}, fmt.Errorf("%w: poke gold", ErrInsufficientInventory)
 		}
 	}
 	reduction := time.Duration(chargerAmount)*tradePowerChargerReduction + time.Duration(pokeGoldAmount)*tradePowerPokeGoldReduction

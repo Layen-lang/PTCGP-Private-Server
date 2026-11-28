@@ -170,6 +170,10 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if h.validateMutation(w, r) {
 			h.updateProfile(w, r, parts[1])
 		}
+	case len(parts) == 3 && parts[0] == "players" && parts[2] == "premium-pass" && r.Method == http.MethodPut:
+		if h.validateMutation(w, r) {
+			h.setPremiumPass(w, r, parts[1])
+		}
 	case len(parts) == 3 && parts[0] == "players" && parts[2] == "select" && r.Method == http.MethodPost:
 		if h.validateMutation(w, r) {
 			h.playerAction(w, r, parts[1], false)
@@ -297,6 +301,7 @@ func (h *Handler) trafficStream(w http.ResponseWriter, r *http.Request) {
 
 type playerSummary struct {
 	ID, DisplayName          string
+	ProfileImageURL          string
 	InUseOn                  string `json:"InUseOn,omitempty"`
 	Level                    int
 	Experience, StateVersion int64
@@ -323,10 +328,19 @@ func (h *Handler) bootstrap(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	icons, err := h.players.PlayerIconIDs(r.Context())
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	result := make([]playerSummary, 0, len(players))
 	for _, value := range players {
+		profileImageURL := ""
+		if iconID := icons[value.ID]; iconID != "" {
+			profileImageURL = h.imageURL(iconID, 160)
+		}
 		result = append(result, playerSummary{
-			ID: value.ID, DisplayName: value.DisplayName, Level: value.Level,
+			ID: value.ID, DisplayName: value.DisplayName, Level: value.Level, ProfileImageURL: profileImageURL,
 			Experience: value.Experience, StateVersion: value.StateVersion,
 			Active:     device != nil && device.ActivePlayerID == value.ID,
 			Authorized: device != nil && device.AuthorizedPlayerID == value.ID,
@@ -372,6 +386,7 @@ type profileSummaryResponse struct {
 	RequiredExperience int64
 	CardCount          int
 	EmblemIDs          []string
+	PremiumPass        bool
 }
 
 type stockResponse struct {
@@ -393,11 +408,29 @@ func (h *Handler) profileSummary(w http.ResponseWriter, r *http.Request, playerI
 		h.writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	premium, err := h.players.HasPremiumPass(r.Context(), playerID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	h.writeJSON(w, http.StatusOK, profileSummaryResponse{
 		Player: value.Player, Settings: value.Settings, ProfileImageURL: h.imageURL(value.Settings.IconID, 160),
 		TutorialComplete: value.TutorialComplete, RequiredExperience: value.RequiredExperience, CardCount: value.CardCount,
-		EmblemIDs: append([]string(nil), value.EmblemIDs...),
+		EmblemIDs: append([]string(nil), value.EmblemIDs...), PremiumPass: premium,
 	})
+}
+
+// setPremiumPass grants or removes the premium pass.
+func (h *Handler) setPremiumPass(w http.ResponseWriter, r *http.Request, playerID string) {
+	var input struct{ Active bool }
+	if !h.decodeJSON(w, r, &input) {
+		return
+	}
+	if err := h.players.SetPremiumPass(r.Context(), playerID, input.Active); err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.profileSummary(w, r, playerID)
 }
 
 func (h *Handler) profileInventory(w http.ResponseWriter, r *http.Request, playerID, kind string) {
@@ -438,9 +471,13 @@ func (h *Handler) profileInventory(w http.ResponseWriter, r *http.Request, playe
 				result = append(result, stockAmount{ID: item.Definition.ID, Quantity: item.Quantity})
 			}
 		}
-	case "emblems":
+	case "icons", "emblems":
+		variant := 0
+		if kind == "emblems" {
+			variant = 1
+		}
 		for _, item := range value.ProfileDecorations {
-			if item.Definition.Variant == 1 {
+			if item.Definition.Variant == variant && item.Quantity > 0 {
 				result = append(result, stockAmount{ID: item.Definition.ID, Quantity: item.Quantity})
 			}
 		}
@@ -616,6 +653,8 @@ func (h *Handler) updateStock(w http.ResponseWriter, r *http.Request, playerID, 
 		change.Items = map[string]int64{catalogID: input.Quantity}
 	case "currencies":
 		change.Currencies = map[string]int64{catalogID: input.Quantity}
+	case "profile-decorations":
+		change.ProfileDecorations = map[string]int64{catalogID: input.Quantity}
 	default:
 		h.writeError(w, http.StatusNotFound, "Type d’inventaire inconnu.")
 		return
@@ -734,7 +773,7 @@ func (h *Handler) profileIcons(w http.ResponseWriter, r *http.Request) {
 		if value.Kind != catalog.CosmeticProfileDecoration || value.Variant != 0 {
 			continue
 		}
-		result = append(result, visualCatalogItem{ID: value.ID, Name: value.Name, Description: value.Description, Kind: string(value.Kind), ImageURL: h.imageURL(value.ID, 120)})
+		result = append(result, visualCatalogItem{ID: value.ID, Name: value.Name, Description: value.Description, Kind: string(value.Kind), StockKind: "profile-decorations", ImageURL: h.imageURL(value.ID, 120)})
 	}
 	h.writeJSON(w, http.StatusOK, result)
 }
@@ -745,7 +784,7 @@ func (h *Handler) profileEmblems(w http.ResponseWriter, r *http.Request) {
 		if value.Kind != catalog.CosmeticProfileDecoration || value.Variant != 1 {
 			continue
 		}
-		result = append(result, visualCatalogItem{ID: value.ID, Name: value.Name, Description: value.Description, Kind: string(value.Kind), ImageURL: h.imageURL(value.ID, 140), Variant: value.Variant})
+		result = append(result, visualCatalogItem{ID: value.ID, Name: value.Name, Description: value.Description, Kind: string(value.Kind), StockKind: "profile-decorations", ImageURL: h.imageURL(value.ID, 140), Variant: value.Variant})
 	}
 	h.writeJSON(w, http.StatusOK, result)
 }

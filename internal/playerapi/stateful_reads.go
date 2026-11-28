@@ -306,6 +306,7 @@ func registerStatefulReadServers(server grpc.ServiceRegistrar, players *player.M
 	api.RegisterPlayerSettingsServer(server, startupPlayerSettingsServer{players: players})
 	api.RegisterPlayerResourcesServer(server, startupPlayerResourcesServer{players: players})
 	api.RegisterPackServer(server, packServer{master: master, packs: packs})
+	api.RegisterPassServer(server, passServer{players: players})
 	api.RegisterPackShopServer(server, packShopServer{master: master, players: players, packs: packs})
 	api.RegisterPlayerStorageServer(server, startupPlayerStorageServer{players: players})
 	api.RegisterMissionServer(server, startupMissionServer{players: players})

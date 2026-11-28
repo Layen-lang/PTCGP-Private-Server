@@ -76,7 +76,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	restHandler := trafficRecorder.HTTPMiddleware(restapi.New(state, logger, config.Client))
+	restHandler := trafficRecorder.HTTPMiddleware(restapi.New(state, logger, config.Client, restapi.WithEmulatorSerial(config.ADBSerial)))
 	if err := requireLoopback(config.AdminAddress); err != nil {
 		return err
 	}
