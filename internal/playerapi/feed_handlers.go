@@ -41,7 +41,7 @@ func (s startupFeedServer) ChallengeV1(ctx context.Context, request *api.FeedCha
 		return nil, err
 	}
 	card := protoFeedCard(result, languageForProfile(profile))
-	acquisition := feedCardAcquisition(profile, card)
+	acquisition := feedCardAcquisition(profile, card, result.Drops)
 	return &api.FeedChallengeV1_Types_Response{PickedCards: []*cardpb.CardInstance{card}, PickedSubstitutionItem: &itempb.InventoryItems{}, UpdatedCardStocks: matchingCardStocks(profile, result.Card.ID), ChallengePower: protoChallengePower(result.State), ItemAcquisitionResult: acquisition}, nil
 }
 
@@ -56,7 +56,7 @@ func (s startupFeedServer) ChallengeV2(ctx context.Context, request *api.FeedCha
 	if timelineErr != nil {
 		return nil, timelineErr
 	}
-	return &api.FeedChallengeV2_Types_Response{PickedCards: []*cardpb.CardInstance{card}, PickedSubstitutionItem: &itempb.InventoryItems{}, Timeline: timeline, ItemAcquisitionResult: feedCardAcquisition(profile, card)}, nil
+	return &api.FeedChallengeV2_Types_Response{PickedCards: []*cardpb.CardInstance{card}, PickedSubstitutionItem: &itempb.InventoryItems{}, Timeline: timeline, ItemAcquisitionResult: feedCardAcquisition(profile, card, result.Drops)}, nil
 }
 
 func (s startupFeedServer) HealChallengePowerV1(ctx context.Context, request *api.FeedHealChallengePowerV1_Types_Request) (*api.FeedHealChallengePowerV1_Types_Response, error) {
@@ -191,7 +191,7 @@ func protoFeedCard(result player.FeedChallengeResult, language languagepb.Langua
 	return &cardpb.CardInstance{CardId: result.Card.ID, Lang: language, ExpansionId: expansion}
 }
 
-func feedCardAcquisition(profile player.Profile, card *cardpb.CardInstance) *itemacquisitionpb.ItemAcquisitionResult {
+func feedCardAcquisition(profile player.Profile, card *cardpb.CardInstance, drops []player.CardDrop) *itemacquisitionpb.ItemAcquisitionResult {
 	result := emptyItemAcquisitionResult(profile)
 	item := &itempb.CardInstance{CardInstance: card, Amount: 1}
 	result.AcquiredItems.CardInstances = append(result.AcquiredItems.CardInstances, item)
@@ -199,17 +199,19 @@ func feedCardAcquisition(profile player.Profile, card *cardpb.CardInstance) *ite
 	experience := &itempb.Exp{Amount: store.FeedChallengeExperience}
 	result.AcquiredItems.Exps = append(result.AcquiredItems.Exps, experience)
 	result.AcceptedItems.Exps = append(result.AcceptedItems.Exps, experience)
+	includeItemState(result, profile, nil, result.AcquiredItems)
+	applyCardDrops(result, drops, profile)
 	return result
 }
 
 func snoopItemAcquisitionResult(profile player.Profile) *itemacquisitionpb.ItemAcquisitionResult {
 	result := emptyItemAcquisitionResult()
-	result.ItemState.RevivalClocks = toProtoResources(profile).GetRevivalClocks()
+	result.ItemState.RevivalClocks = protoResources(profile, &resourceFilter{}).GetRevivalClocks()
 	return result
 }
 
 func matchingCardStocks(profile player.Profile, cardID string) []*cardpb.CardStock {
-	for _, stock := range toProtoResources(profile).GetCardStocks() {
+	for _, stock := range protoResources(profile, &resourceFilter{cards: map[string]bool{cardID: true}}).GetCardStocks() {
 		if stock.GetCardId() == cardID {
 			return []*cardpb.CardStock{stock}
 		}

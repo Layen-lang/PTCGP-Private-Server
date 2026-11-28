@@ -134,7 +134,7 @@ func (s startupTradeServer) ReceiveOutcomesV1(ctx context.Context, request *api.
 	if err != nil {
 		return nil, err
 	}
-	_, outcome, err := s.players.ReceiveTradeOutcome(ctx, current.ID, request.GetTradeSessionId())
+	_, outcome, drops, err := s.players.ReceiveTradeOutcome(ctx, current.ID, request.GetTradeSessionId())
 	if err != nil {
 		return nil, tradeRuleError(err)
 	}
@@ -144,6 +144,9 @@ func (s startupTradeServer) ReceiveOutcomesV1(ctx context.Context, request *api.
 	}
 	acquisition := emptyItemAcquisitionResult(profile)
 	acquisition.AcquiredItems.CardInstances = []*itempb.CardInstance{{CardInstance: protoStoreTradeCard(outcome), Amount: 1}}
+	acquisition.AcceptedItems.CardInstances = []*itempb.CardInstance{{CardInstance: protoStoreTradeCard(outcome), Amount: 1}}
+	includeItemState(acquisition, profile, nil, acquisition.AcquiredItems)
+	applyCardDrops(acquisition, drops, profile)
 	return &api.TradeReceiveOutcomesV1_Types_Response{Outcome: &tradepb.TradeOutcome{Card: protoStoreTradeCard(outcome)}, ItemAcquisitionResult: acquisition}, nil
 }
 
@@ -169,6 +172,7 @@ func (s startupTradeServer) ReceiveDepositsV1(ctx context.Context, request *api.
 	acquisition := emptyItemAcquisitionResult(profile)
 	acquisition.AcquiredItems = proto.Clone(depositItems).(*itempb.InventoryItems)
 	acquisition.AcquiredItems.CardInstances = append(acquisition.AcquiredItems.CardInstances, &itempb.CardInstance{CardInstance: protoStoreTradeCard(card), Amount: 1})
+	includeItemState(acquisition, profile, nil, acquisition.AcquiredItems)
 	return &api.TradeReceiveDepositsV1_Types_Response{Deposit: &tradepb.TradeDeposit{PowerAmount: 1, Items: depositItems}, ItemAcquisitionResult: acquisition, TradePower: protoTradePower(power.Power, power.PowerUpdatedAt)}, nil
 }
 

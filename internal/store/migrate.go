@@ -608,6 +608,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"display_order", "INTEGER NOT NULL DEFAULT 0"}, {"energy_types", "TEXT NOT NULL DEFAULT ''"},
 		{"deck_case_type", "INTEGER NOT NULL DEFAULT 0"}, {"deck_shield_id", "TEXT NOT NULL DEFAULT ''"},
 		{"coin_skin_id", "TEXT NOT NULL DEFAULT ''"}, {"play_mat_id", "TEXT NOT NULL DEFAULT ''"},
+		{"main_cards", "TEXT NOT NULL DEFAULT ''"}, {"public_setting", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := ensureColumn(ctx, s.db, "player_decks", column.name, column.kind); err != nil {
 			return err

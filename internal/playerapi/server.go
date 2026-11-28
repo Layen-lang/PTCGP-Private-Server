@@ -168,7 +168,9 @@ func emptyItemAcquisitionResult(profiles ...player.Profile) *itemacquisition.Ite
 		OverflownItems:    &item.InventoryItems{},
 	}
 	if len(profiles) > 0 {
-		result.ItemState = toProtoResources(profiles[0])
+		// Totals only: per-card, peripheral and decoration entries are added
+		// for what the transaction touched by includeItemState.
+		result.ItemState = protoResources(profiles[0], &resourceFilter{})
 	}
 	return result
 }

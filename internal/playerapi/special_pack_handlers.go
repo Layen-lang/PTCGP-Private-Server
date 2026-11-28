@@ -120,6 +120,13 @@ func (s specialPackServer) PurchaseV1(ctx context.Context, request *api.SpecialP
 	if err != nil {
 		return nil, status.Error(codes.Internal, "special pack opening failed")
 	}
+	var drops []player.CardDrop
+	if !replayed {
+		_ = s.players.AddAction(ctx, current.ID, player.ActionPackOpened, pack.ID, int64(len(committed.Packs)), true)
+		_ = s.players.AddAction(ctx, current.ID, player.ActionPackOpenTotal, "", int64(len(committed.Packs)), true)
+		_ = s.players.AddAction(ctx, current.ID, player.ActionPackByExpansion, pack.ExpansionID, int64(len(committed.Packs)), true)
+		drops = recordCardAcquisitions(ctx, s.players, current.ID, openedCardCounts(committed))
+	}
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "special pack inventory unavailable")
@@ -145,8 +152,8 @@ func (s specialPackServer) PurchaseV1(ctx context.Context, request *api.SpecialP
 			Produces: produces, Lang: language, PackTableId: openedPack.TableID,
 		})
 	}
-	_ = replayed
 	response.ItemAcquisitionResult = packPurchaseAcquisition(profile, acquired, cardCounts, committed, language)
+	applyCardDrops(response.ItemAcquisitionResult, drops, profile)
 	for _, owned := range profile.Items {
 		if owned.Definition.Kind == catalog.ItemSpecialPackTicket {
 			response.ItemAcquisitionResult.ItemState.SpecialPackTickets = append(response.ItemAcquisitionResult.ItemState.SpecialPackTickets, &itempb.SpecialPackTicket{Id: owned.Definition.ID, Amount: owned.Quantity})
@@ -162,15 +169,6 @@ func (s specialPackServer) PurchaseV1(ctx context.Context, request *api.SpecialP
 		availableAt = next
 	}
 	response.UnpackRight = &specialpackpb.SpecialPackUnpackRight{NextAvailableAt: timestamppb.New(availableAt)}
-	if !replayed {
-		_ = s.players.AddAction(ctx, current.ID, player.ActionPackOpened, pack.ID, int64(len(committed.Packs)), true)
-		_ = s.players.AddAction(ctx, current.ID, player.ActionPackOpenTotal, "", int64(len(committed.Packs)), true)
-		_ = s.players.AddAction(ctx, current.ID, player.ActionPackByExpansion, pack.ExpansionID, int64(len(committed.Packs)), true)
-		for cardID, count := range cardCounts {
-			_ = s.players.AddAction(ctx, current.ID, player.ActionGetCards, cardID, count, true)
-			_ = s.players.AddAction(ctx, current.ID, player.ActionCardGetTotal, "", count, true)
-		}
-	}
 	return response, nil
 }
 

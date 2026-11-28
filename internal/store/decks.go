@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -15,22 +16,27 @@ type Deck struct {
 	CaseType                        int32
 	ShieldID, CoinSkinID, PlayMatID string
 	DisplayOrder                    int64
+	// MainCards maps a card of the deck to its Deck Box highlight position
+	// (DeckMainCardType: 1 main, 2 first sub card, 3 second sub card).
+	MainCards     map[string]int32
+	PublicSetting int32
 }
 
 func (s *Store) Decks(ctx context.Context, playerID string) ([]Deck, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT deck_id,name,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id FROM player_decks WHERE player_id=? ORDER BY display_order,deck_id`, playerID)
+	rows, err := s.db.QueryContext(ctx, `SELECT deck_id,name,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting FROM player_decks WHERE player_id=? ORDER BY display_order,deck_id`, playerID)
 	if err != nil {
 		return nil, fmt.Errorf("list decks: %w", err)
 	}
 	var result []Deck
 	for rows.Next() {
 		var deck Deck
-		var id, energies string
-		if err := rows.Scan(&id, &deck.Name, &deck.DisplayOrder, &energies, &deck.CaseType, &deck.ShieldID, &deck.CoinSkinID, &deck.PlayMatID); err != nil {
+		var id, energies, mainCards string
+		if err := rows.Scan(&id, &deck.Name, &deck.DisplayOrder, &energies, &deck.CaseType, &deck.ShieldID, &deck.CoinSkinID, &deck.PlayMatID, &mainCards, &deck.PublicSetting); err != nil {
 			return nil, err
 		}
 		deck.ID, _ = strconv.ParseInt(id, 10, 64)
 		deck.EnergyTypes = parseInt32List(energies)
+		deck.MainCards = parseMainCards(mainCards)
 		deck.Cards = make(map[string]int64)
 		result = append(result, deck)
 	}
@@ -75,7 +81,7 @@ func (s *Store) SaveDeck(ctx context.Context, playerID string, deck Deck) (Deck,
 		}
 	}
 	id := strconv.FormatInt(deck.ID, 10)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO player_decks(player_id,deck_id,name,updated_at,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(player_id,deck_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at,display_order=excluded.display_order,energy_types=excluded.energy_types,deck_case_type=excluded.deck_case_type,deck_shield_id=excluded.deck_shield_id,coin_skin_id=excluded.coin_skin_id,play_mat_id=excluded.play_mat_id`, playerID, id, deck.Name, s.now().UTC().Unix(), deck.DisplayOrder, formatInt32List(deck.EnergyTypes), deck.CaseType, deck.ShieldID, deck.CoinSkinID, deck.PlayMatID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO player_decks(player_id,deck_id,name,updated_at,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(player_id,deck_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at,display_order=excluded.display_order,energy_types=excluded.energy_types,deck_case_type=excluded.deck_case_type,deck_shield_id=excluded.deck_shield_id,coin_skin_id=excluded.coin_skin_id,play_mat_id=excluded.play_mat_id,main_cards=excluded.main_cards,public_setting=excluded.public_setting`, playerID, id, deck.Name, s.now().UTC().Unix(), deck.DisplayOrder, formatInt32List(deck.EnergyTypes), deck.CaseType, deck.ShieldID, deck.CoinSkinID, deck.PlayMatID, formatMainCards(deck.MainCards), deck.PublicSetting); err != nil {
 		return Deck{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM player_deck_cards WHERE player_id=? AND deck_id=?`, playerID, id); err != nil {
@@ -118,6 +124,28 @@ func (s *Store) ChangeDeckOrder(ctx context.Context, playerID string, orders map
 		}
 	}
 	return tx.Commit()
+}
+
+// formatMainCards stores highlights as "type:cardID" pairs ordered by type.
+func formatMainCards(values map[string]int32) string {
+	parts := make([]string, 0, len(values))
+	for cardID, kind := range values {
+		parts = append(parts, strconv.FormatInt(int64(kind), 10)+":"+cardID)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}
+
+func parseMainCards(value string) map[string]int32 {
+	result := map[string]int32{}
+	for _, part := range strings.Split(value, ",") {
+		kind, cardID, ok := strings.Cut(part, ":")
+		parsed, err := strconv.ParseInt(kind, 10, 32)
+		if ok && err == nil && cardID != "" {
+			result[cardID] = int32(parsed)
+		}
+	}
+	return result
 }
 
 func formatInt32List(values []int32) string {

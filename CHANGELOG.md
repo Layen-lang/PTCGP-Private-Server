@@ -6,6 +6,41 @@ revision for that game version.
 
 ## Unreleased
 
+### Fixed
+
+- Pack Points now show their real balance on the pack selection screen and
+  can be exchanged for cards (#11). The balance of every expansion is sent
+  with the player's resources, a pack opening returns the new total, and an
+  exchange records the card in the account's language. Exchange prices are
+  read from `PackCeilPointPriceSetting.json`, and only cards that the packs of
+  the chosen Pack Point group can contain are accepted. Pack guarantee points
+  are now sent to the game as well.
+- Reaching 10 copies of an eligible card grants its Gold Frame and Flair
+  automatically, as set in `CardFrameDropSetting.json` and
+  `CardSkinDropSetting.json`, and the game shows the drop notification (#13).
+  Each drop is granted once per profile. Copies already spent on trades or
+  card exchanges still count. All the ways of getting a card count: packs,
+  special packs, Pack Point exchanges, missions, Wonder Pick, presents, shop
+  purchases, level-up and tutorial rewards, trades and friends' gifts.
+- Renaming a deck no longer always fails with "That deck name cannot be
+  used" (#12). The word filter now answers like the official service, with
+  one accepted result per submitted text, instead of an empty list that the
+  game read as a rejection.
+- Deck shields and play mats are no longer swapped in the player's
+  resources, which crashed the game when changing a deck's accessories
+  (#12).
+- The cards highlighted on a deck box and the deck's visibility setting are
+  kept when the deck is saved (#12).
+- Rewards, battle results, trophies, presents, exchanges and Wonder Pick no
+  longer send the whole collection back to the game. Their item state now
+  lists only the cards, Flairs, frames and items that changed, with the
+  usual totals: about 2 KB instead of more than 1 MB on a complete
+  collection. Claiming missions after a battle sent such a response several
+  times. The full inventory is still sent by the resource sync.
+- Action sync after a battle answers in a few tens of milliseconds instead of
+  several seconds. These slow syncs blocked every other request, and the
+  game could crash when going through the result screens quickly (#12).
+
 ## [1.8.1.3] - 2026-11-15
 
 ### Changed

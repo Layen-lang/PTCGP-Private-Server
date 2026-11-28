@@ -132,26 +132,18 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 	if err != nil {
 		return nil, status.Error(codes.Internal, "opened pack is absent from catalog")
 	}
+	var drops []player.CardDrop
+	if !replayed {
+		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackOpened, pack.ID, int64(len(opening.Packs)), true)
+		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackOpenTotal, "", int64(len(opening.Packs)), true)
+		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackByExpansion, pack.ExpansionID, int64(len(opening.Packs)), true)
+		drops = recordCardAcquisitions(ctx, s.players, resolved.ID, openedCardCounts(opening))
+	}
 	profile, err := s.players.Profile(ctx, resolved.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot reload local profile")
 	}
 	cardLanguage := languageForProfile(profile)
-	if !replayed {
-		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackOpened, pack.ID, int64(len(opening.Packs)), true)
-		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackOpenTotal, "", int64(len(opening.Packs)), true)
-		_ = s.players.AddAction(ctx, resolved.ID, player.ActionPackByExpansion, pack.ExpansionID, int64(len(opening.Packs)), true)
-		cardCounts := make(map[string]int64)
-		for _, openedPack := range opening.Packs {
-			for _, cardID := range openedPack.Cards {
-				cardCounts[cardID]++
-			}
-		}
-		for cardID, count := range cardCounts {
-			_ = s.players.AddAction(ctx, resolved.ID, player.ActionGetCards, cardID, count, true)
-			_ = s.players.AddAction(ctx, resolved.ID, player.ActionCardGetTotal, "", count, true)
-		}
-	}
 	response := &api.PackShopPurchaseV2_Types_Response{
 		PurchaseOrder: &packshop.PackShopPurchaseOrder{
 			TransactionId: opening.TransactionID, OrderId: opening.ID, OrderedAt: timestamppb.New(opening.CreatedAt), ExpansionId: pack.ExpansionID,
@@ -159,7 +151,9 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 			Consumes: &order.OrderResources{PackStamina: &order.OrderResources_Types_PackStamina{Value: opening.PowerCost}},
 			Produces: &order.OrderResources{Packs: []*item.Pack{{Id: pack.ID, Amount: uint64(len(opening.Packs))}}},
 		},
-		PackCeilPoint: &item.PackCeilPoint{Amount: opening.CeilPointReward, PackCeilPointSharedGroupId: pack.CeilGroupID},
+		// The response carries the new cumulative balance; the +5/+50 delta is
+		// reported by AcquiredItems.PackCeilPoints below.
+		PackCeilPoint: &item.PackCeilPoint{Amount: packCeilPointBalance(profile, pack.CeilGroupID), PackCeilPointSharedGroupId: pack.CeilGroupID},
 	}
 	acquired := &item.InventoryItems{}
 	if opening.ShineDustReward > 0 {
@@ -190,6 +184,7 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 		})
 	}
 	response.ItemAcquisitionResult = packPurchaseAcquisition(profile, acquired, acquiredCardCounts, opening, cardLanguage)
+	applyCardDrops(response.ItemAcquisitionResult, drops, profile)
 	state, err := s.packs.State(ctx, resolved.ID)
 	if err == nil {
 		for _, setting := range s.master.HomeSettings().PackPowers {
@@ -222,6 +217,12 @@ func packPurchaseAcquisition(profile player.Profile, acquired *item.InventoryIte
 			})
 		}
 	}
+	for _, owned := range profile.PackCeilPoints {
+		state.PackCeilPoints = append(state.PackCeilPoints, &item.PackCeilPoint{Amount: owned.Quantity, PackCeilPointSharedGroupId: owned.GroupID})
+	}
+	for _, owned := range profile.PackGuarantees {
+		state.PackGuaranteePoints = append(state.PackGuaranteePoints, &item.PackGuaranteePoint{Id: owned.GroupID, Amount: owned.Quantity})
+	}
 	if opening.ShineDustReward > 0 {
 		for _, owned := range profile.Currencies {
 			if item.Currency_Types_Type(owned.Definition.ProtocolType) == item.Currency_Types_TYPE_BRIGHT_SAND {
@@ -237,6 +238,17 @@ func packPurchaseAcquisition(profile player.Profile, acquired *item.InventoryIte
 		AcquiredItemStats: stats,
 		OverflownItems:    &item.InventoryItems{},
 	}
+}
+
+// openedCardCounts counts the copies of each card drawn by one opening.
+func openedCardCounts(opening store.PackOpening) map[string]int64 {
+	counts := make(map[string]int64)
+	for _, openedPack := range opening.Packs {
+		for _, cardID := range openedPack.Cards {
+			counts[cardID]++
+		}
+	}
+	return counts
 }
 
 func firstExpansionID(expansionIDs []string) string {

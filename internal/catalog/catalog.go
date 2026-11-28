@@ -148,6 +148,15 @@ type CardCosmeticGrant struct {
 	Amount             int64
 }
 
+// CardMilestoneDrop is a card cosmetic granted once per player when the total
+// number of copies of CardID they have ever acquired reaches Threshold. It is
+// read from CardFrameDropSetting.json and CardSkinDropSetting.json.
+type CardMilestoneDrop struct {
+	ID, CardID, CosmeticID, ScheduleID string
+	Kind                               CosmeticKind
+	Amount, Threshold                  int64
+}
+
 type CardExchange struct {
 	ID, CardID, ProductID, ParentID            string
 	CardType, ProductType, RouteType           int
@@ -268,6 +277,9 @@ type Catalog struct {
 	cardFrameGrants          []CardCosmeticGrant
 	cardSkinCompatibilities  []CardCosmeticGrant
 	cardFrameCompatibilities []CardCosmeticGrant
+	cardMilestoneDrops       map[string][]CardMilestoneDrop
+	packCeilPointPrices      map[int]int64
+	packCeilPointGroups      map[string]packCeilPointGroup
 	cardExchanges            map[string]CardExchange
 	shopContents             map[string]ShopContent
 	shopProducts             map[string]ShopProduct
@@ -314,6 +326,7 @@ func OpenLocale(root, locale, fallback string) (*Catalog, error) {
 		cards: map[string]Card{}, expansions: map[string]Expansion{}, packs: map[string]Pack{},
 		packTables: map[string]PackTable{}, packProducts: map[string]PackProduct{}, specialPackProducts: map[string]SpecialPackProduct{},
 		items: map[string]Item{}, currencies: map[string]Currency{}, levels: map[int]Level{}, cosmetics: map[string]Cosmetic{}, profileMessages: map[string]ProfileMessage{}, cardExchanges: map[string]CardExchange{}, shopContents: map[string]ShopContent{}, shopProducts: map[string]ShopProduct{}, trophies: map[string]Trophy{}, rentalDecks: map[string]RentalDeck{}, soloBattles: map[string]SoloBattle{}, missions: map[string]Mission{}, missionRewards: map[string]MissionReward{}, missionGroupSteps: map[string]MissionGroupRewardStep{}, tutorialRewards: map[string]TutorialReward{}, tutorialRoutes: map[string]TutorialExchangeRoute{}, tutorialFeeds: map[int32]TutorialFeed{}, levelRewards: map[int][]LevelReward{},
+		cardMilestoneDrops: map[string][]CardMilestoneDrop{}, packCeilPointPrices: map[int]int64{}, packCeilPointGroups: map[string]packCeilPointGroup{},
 	}
 	if err := c.load(); err != nil {
 		return nil, err
@@ -448,6 +461,47 @@ func (c *Catalog) CardSkinCompatibilities() []CardCosmeticGrant {
 func (c *Catalog) CardFrameCompatibilities() []CardCosmeticGrant {
 	return append([]CardCosmeticGrant(nil), c.cardFrameCompatibilities...)
 }
+
+// CardMilestoneDrops returns the automatic drops attached to one card.
+func (c *Catalog) CardMilestoneDrops(cardID string) []CardMilestoneDrop {
+	return append([]CardMilestoneDrop(nil), c.cardMilestoneDrops[cardID]...)
+}
+
+// PackCeilPointPrice returns the Pack Point cost of one copy of cardID in the
+// given shared group. The card must be obtainable from that group: drawn from
+// one of its packs or, for groups without packs, part of its expansion.
+func (c *Catalog) PackCeilPointPrice(groupID, cardID string) (int64, error) {
+	group, ok := c.packCeilPointGroups[groupID]
+	if !ok {
+		return 0, unknown("pack point group", groupID)
+	}
+	card, ok := c.cards[cardID]
+	if !ok {
+		return 0, unknown("card", cardID)
+	}
+	if len(group.cards) > 0 {
+		if _, ok := group.cards[cardID]; !ok {
+			return 0, fmt.Errorf("%w: card %q is not exchangeable in pack point group %q", ErrUnknownID, cardID, groupID)
+		}
+	} else if !containsString(card.ExpansionIDs, group.expansionID) {
+		return 0, fmt.Errorf("%w: card %q is not exchangeable in pack point group %q", ErrUnknownID, cardID, groupID)
+	}
+	price, ok := c.packCeilPointPrices[card.Rarity]
+	if !ok || price <= 0 {
+		return 0, fmt.Errorf("%w: rarity %d has no pack point price", ErrUnknownID, card.Rarity)
+	}
+	return price, nil
+}
+
+func containsString(values []string, wanted string) bool {
+	for _, value := range values {
+		if wanted != "" && value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Catalog) CardExchange(id string) (CardExchange, error) {
 	value, ok := c.cardExchanges[id]
 	if !ok {
@@ -695,12 +749,25 @@ type cardSkinRow struct {
 }
 type cardFrameRow struct{ CardFrameID, NameMSID, DescriptionMSID, CardFrameResourceIconID string }
 type cardSkinDropRow struct {
-	CardID, CardSkinID string
-	CardSkinAmount     int64
+	ID, CardID, CardSkinID, ScheduleID string
+	CardSkinAmount, Threshold          int64
 }
 type cardFrameDropRow struct {
-	CardID, CardFrameID string
-	CardFrameAmount     int64
+	ID, CardID, CardFrameID, ScheduleID string
+	CardFrameAmount, Threshold          int64
+}
+type packCeilPointPriceRow struct {
+	ID    string `json:"Id"`
+	Key   int
+	Value int64
+}
+type packCeilPointGroupRow struct {
+	ExpansionID string
+	GroupID     string `json:"PackCeilPointSharedGroupId"`
+}
+type packCeilPointGroup struct {
+	expansionID string
+	cards       map[string]struct{}
 }
 type cardExchangeRow struct {
 	CardExchangeCatalogID, CardID, ProductID, ParentID       string
@@ -909,6 +976,9 @@ func (c *Catalog) load() error {
 		return err
 	}
 	if err := c.loadPackProducts(); err != nil {
+		return err
+	}
+	if err := c.loadPackCeilPoints(); err != nil {
 		return err
 	}
 	if err := c.loadCurrencies(); err != nil {
@@ -1519,6 +1589,7 @@ func (c *Catalog) loadCosmetics() error {
 			return fmt.Errorf("validate CardSkinDropSetting.json: card skin %q is unknown", row.CardSkinID)
 		}
 		c.cardSkinGrants = append(c.cardSkinGrants, CardCosmeticGrant{CardID: row.CardID, CosmeticID: row.CardSkinID, Amount: max(row.CardSkinAmount, 1)})
+		c.addCardMilestoneDrop(CardMilestoneDrop{ID: row.ID, CardID: row.CardID, CosmeticID: row.CardSkinID, ScheduleID: row.ScheduleID, Kind: CosmeticCardSkin, Amount: max(row.CardSkinAmount, 1), Threshold: row.Threshold})
 	}
 	frameDrops, err := readLocalized[cardFrameDropRow](c, "CardFrameDropSetting.json")
 	if err != nil {
@@ -1533,6 +1604,64 @@ func (c *Catalog) loadCosmetics() error {
 			return fmt.Errorf("validate CardFrameDropSetting.json: card frame %q is unknown", row.CardFrameID)
 		}
 		c.cardFrameGrants = append(c.cardFrameGrants, CardCosmeticGrant{CardID: row.CardID, CosmeticID: row.CardFrameID, Amount: max(row.CardFrameAmount, 1)})
+		c.addCardMilestoneDrop(CardMilestoneDrop{ID: row.ID, CardID: row.CardID, CosmeticID: row.CardFrameID, ScheduleID: row.ScheduleID, Kind: CosmeticCardFrame, Amount: max(row.CardFrameAmount, 1), Threshold: row.Threshold})
+	}
+	return nil
+}
+
+// addCardMilestoneDrop indexes a drop by card. Rows without a positive
+// Threshold describe no automatic milestone and are only kept as grants.
+func (c *Catalog) addCardMilestoneDrop(drop CardMilestoneDrop) {
+	if drop.Threshold <= 0 {
+		return
+	}
+	if drop.ID == "" {
+		drop.ID = string(drop.Kind) + ":" + drop.CardID + ":" + drop.CosmeticID
+	}
+	c.cardMilestoneDrops[drop.CardID] = append(c.cardMilestoneDrops[drop.CardID], drop)
+}
+
+// packCeilPointRarities maps the rarity enum used as Key by
+// PackCeilPointPriceSetting.json to the card rarity codes of the card tables:
+// C, U, R, RR, AR, SAR, SR, IM, UR, then S, SSR and AN.
+var packCeilPointRarities = map[int]int{0: 100, 1: 200, 2: 300, 3: 400, 4: 500, 5: 600, 6: 700, 7: 800, 8: 900, 1000: 830, 1100: 860, 1200: 1000}
+
+func (c *Catalog) loadPackCeilPoints() error {
+	prices, err := readLocalized[packCeilPointPriceRow](c, "PackCeilPointPriceSetting.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range prices {
+		rarity, ok := packCeilPointRarities[row.Key]
+		if !ok {
+			return fmt.Errorf("validate PackCeilPointPriceSetting.json: rarity key %d of %q is unknown", row.Key, row.ID)
+		}
+		c.packCeilPointPrices[rarity] = row.Value
+	}
+	groups, err := readLocalized[packCeilPointGroupRow](c, "PackCeilPointSharedGroup.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range groups {
+		if row.GroupID == "" {
+			continue
+		}
+		c.packCeilPointGroups[row.GroupID] = packCeilPointGroup{expansionID: row.ExpansionID, cards: map[string]struct{}{}}
+	}
+	for _, pack := range c.packs {
+		group, ok := c.packCeilPointGroups[pack.CeilGroupID]
+		if !ok {
+			continue
+		}
+		for _, table := range pack.Tables {
+			for _, slot := range table.Slots {
+				for _, pool := range slot.Pools {
+					for _, card := range pool.Cards {
+						group.cards[card.CardID] = struct{}{}
+					}
+				}
+			}
+		}
 	}
 	return nil
 }

@@ -174,15 +174,30 @@ func (s *Store) RejectTrade(ctx context.Context, playerID, sessionID string) (Tr
 }
 
 func (s *Store) ReceiveTradeOutcome(ctx context.Context, playerID, sessionID string) (TradeSession, TradeCard, error) {
+	session, outcome, _, err := s.ReceiveTradeOutcomeOnce(ctx, playerID, sessionID)
+	return session, outcome, err
+}
+
+// ReceiveTradeOutcomeOnce is ReceiveTradeOutcome that also reports whether
+// this call delivered the card, as opposed to replaying an earlier receipt.
+func (s *Store) ReceiveTradeOutcomeOnce(ctx context.Context, playerID, sessionID string) (TradeSession, TradeCard, bool, error) {
+	session, outcome, delivered, err := s.receiveTradeOutcome(ctx, playerID, sessionID)
+	if err != nil {
+		return TradeSession{}, TradeCard{}, false, err
+	}
+	return session, outcome, delivered, nil
+}
+
+func (s *Store) receiveTradeOutcome(ctx context.Context, playerID, sessionID string) (TradeSession, TradeCard, bool, error) {
 	now := s.now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return TradeSession{}, TradeCard{}, err
+		return TradeSession{}, TradeCard{}, false, err
 	}
 	defer tx.Rollback()
 	session, err := loadTradeSession(ctx, tx, sessionID)
 	if err != nil {
-		return TradeSession{}, TradeCard{}, err
+		return TradeSession{}, TradeCard{}, false, err
 	}
 	var received bool
 	var outcome TradeCard
@@ -193,32 +208,32 @@ func (s *Store) ReceiveTradeOutcome(ctx context.Context, playerID, sessionID str
 	case session.PartnerPlayerID:
 		received, outcome, column = session.PartnerReceived, session.ProposerCard, "partner_received"
 	default:
-		return TradeSession{}, TradeCard{}, fmt.Errorf("%w: trade participant", ErrRuleViolation)
+		return TradeSession{}, TradeCard{}, false, fmt.Errorf("%w: trade participant", ErrRuleViolation)
 	}
 	if session.State != TradeSessionConfirmed || outcome.CardID == "" {
-		return TradeSession{}, TradeCard{}, fmt.Errorf("%w: trade outcome is not ready", ErrRuleViolation)
+		return TradeSession{}, TradeCard{}, false, fmt.Errorf("%w: trade outcome is not ready", ErrRuleViolation)
 	}
 	if !received {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO player_cards(player_id,card_id,quantity,first_received_at,last_received_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,card_id) DO UPDATE SET quantity=quantity+1,last_received_at=excluded.last_received_at`, playerID, outcome.CardID, 1, now.Unix(), now.Unix()); err != nil {
-			return TradeSession{}, TradeCard{}, err
+			return TradeSession{}, TradeCard{}, false, err
 		}
 		query := fmt.Sprintf("UPDATE trade_sessions SET %s=1,updated_at=? WHERE session_id=?", column)
 		if _, err := tx.ExecContext(ctx, query, now.Unix(), sessionID); err != nil {
-			return TradeSession{}, TradeCard{}, err
+			return TradeSession{}, TradeCard{}, false, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE players SET state_version=state_version+1,updated_at=? WHERE player_id=?`, now.Unix(), playerID); err != nil {
-			return TradeSession{}, TradeCard{}, err
+			return TradeSession{}, TradeCard{}, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return TradeSession{}, TradeCard{}, err
+		return TradeSession{}, TradeCard{}, false, err
 	}
 	if playerID == session.ProposerPlayerID {
 		session.ProposerReceived = true
 	} else {
 		session.PartnerReceived = true
 	}
-	return session, outcome, nil
+	return session, outcome, !received, nil
 }
 
 func (s *Store) ReceiveTradeDeposit(ctx context.Context, playerID, sessionID string) (TradeSession, TradeCard, []byte, TradeState, error) {

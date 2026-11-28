@@ -202,6 +202,28 @@ func TestPushChannelRegistrationIsANoOp(t *testing.T) {
 	}
 }
 
+func TestBadWordCheckAcceptsEachSubmittedText(t *testing.T) {
+	t.Parallel()
+	state, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	h := New(state, slog.New(slog.NewTextHandler(io.Discard, nil)), testprofile.Baseline())
+	request := httptest.NewRequest(http.MethodPost, "https://pokemon-webapi.appspot.com/api/badword/v1/check_word", strings.NewReader("key=fixture&wordlist=g1%2cp1&text=Deck+Plante"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, request)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d; body=%s", res.Code, res.Body.String())
+	}
+	// Shape captured from the official service for an accepted text.
+	want := `{"results":[{"rejectedBy":null,"text":"Deck Plante"}]}`
+	if got := strings.TrimSpace(res.Body.String()); got != want {
+		t.Fatalf("body = %s, want %s", got, want)
+	}
+}
+
 func TestSanitizedHARContracts(t *testing.T) {
 	t.Parallel()
 	state, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))

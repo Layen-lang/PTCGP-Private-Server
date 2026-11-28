@@ -106,6 +106,7 @@ func (s startupPresentBoxServer) ReceiveV1(ctx context.Context, request *api.Pre
 		return nil, status.Error(codes.Internal, "cannot load player inventory")
 	}
 	response := &api.PresentBoxReceiveV1_Types_Response{ItemAcquisitionResult: emptyItemAcquisitionResult(profile)}
+	receivedCards := map[string]int64{}
 	for _, id := range ids {
 		result := &api.PresentBoxReceiveV1_Types_Response_Types_Result{PresentId: id}
 		value, receiveErr := s.players.ReceivePresent(ctx, current.ID, id)
@@ -121,6 +122,11 @@ func (s startupPresentBoxServer) ReceiveV1(ctx context.Context, request *api.Pre
 		result.IsSuccesse = true
 		result.ItemAcquisitionResult = emptyItemAcquisitionResult()
 		inventory := inventoryFromPresent(item)
+		for _, card := range inventory.GetCardInstances() {
+			if card.GetAmount() > 0 {
+				receivedCards[card.GetCardInstance().GetCardId()] += card.GetAmount()
+			}
+		}
 		result.ItemAcquisitionResult.AcquiredItems = proto.Clone(inventory).(*itempb.InventoryItems)
 		result.ItemAcquisitionResult.AcceptedItems = proto.Clone(inventory).(*itempb.InventoryItems)
 		proto.Merge(response.ItemAcquisitionResult.AcquiredItems, inventory)
@@ -130,8 +136,11 @@ func (s startupPresentBoxServer) ReceiveV1(ctx context.Context, request *api.Pre
 	if len(response.Results) == 1 {
 		response.Result = response.Results[0]
 	}
+	drops := recordCardAcquisitions(ctx, s.players, current.ID, receivedCards)
 	if updated, loadErr := s.players.Profile(ctx, current.ID); loadErr == nil {
 		response.ItemAcquisitionResult.ItemState = emptyItemAcquisitionResult(updated).ItemState
+		includeItemState(response.ItemAcquisitionResult, updated, nil, response.ItemAcquisitionResult.AcquiredItems)
+		applyCardDrops(response.ItemAcquisitionResult, drops, updated)
 	}
 	return response, nil
 }

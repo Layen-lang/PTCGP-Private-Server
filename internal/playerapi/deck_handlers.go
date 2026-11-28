@@ -67,13 +67,18 @@ func (s deckServer) SaveV1(ctx context.Context, request *api.DeckSaveV1_Types_Re
 	if input == nil {
 		return nil, status.Error(codes.InvalidArgument, "deck is required")
 	}
-	deck := store.Deck{ID: input.GetDeckId(), Name: input.GetDeckName(), Cards: make(map[string]int64), CaseType: int32(input.GetDeckCaseType()), ShieldID: input.GetDeckShieldId(), CoinSkinID: input.GetCoinSkinId(), PlayMatID: input.GetPlayMatId(), DisplayOrder: input.GetDisplayOrder()}
+	deck := store.Deck{ID: input.GetDeckId(), Name: input.GetDeckName(), Cards: make(map[string]int64), CaseType: int32(input.GetDeckCaseType()), ShieldID: input.GetDeckShieldId(), CoinSkinID: input.GetCoinSkinId(), PlayMatID: input.GetPlayMatId(), DisplayOrder: input.GetDisplayOrder(), MainCards: map[string]int32{}, PublicSetting: int32(input.GetPublicSetting())}
 	for _, energy := range input.GetEnergyTypes() {
 		deck.EnergyTypes = append(deck.EnergyTypes, int32(energy))
 	}
 	for _, slot := range input.GetSlots() {
-		if slot.GetCardInstance().GetCardId() != "" {
-			deck.Cards[slot.GetCardInstance().GetCardId()]++
+		cardID := slot.GetCardInstance().GetCardId()
+		if cardID == "" {
+			continue
+		}
+		deck.Cards[cardID]++
+		if kind := int32(slot.GetMainCardType()); kind != 0 {
+			deck.MainCards[cardID] = kind
 		}
 	}
 	stored, err := s.players.SaveDeck(ctx, current.ID, deck)
@@ -176,7 +181,7 @@ func someoneDeck(value store.Deck, catalog player.CatalogView) *deckpb.SomeoneDe
 }
 
 func protoDeck(value store.Deck, catalog player.CatalogView, language language.Language) *deckpb.Deck {
-	result := &deckpb.Deck{DeckId: value.ID, DeckName: value.Name, DeckCaseType: deckpb.DeckCaseType(value.CaseType), DeckShieldId: value.ShieldID, CoinSkinId: value.CoinSkinID, PlayMatId: value.PlayMatID, DisplayOrder: value.DisplayOrder}
+	result := &deckpb.Deck{DeckId: value.ID, DeckName: value.Name, DeckCaseType: deckpb.DeckCaseType(value.CaseType), DeckShieldId: value.ShieldID, CoinSkinId: value.CoinSkinID, PlayMatId: value.PlayMatID, DisplayOrder: value.DisplayOrder, PublicSetting: deckpb.PublicSetting(value.PublicSetting)}
 	for _, energy := range value.EnergyTypes {
 		result.EnergyTypes = append(result.EnergyTypes, pokemon.EnergyType(energy))
 	}
@@ -189,7 +194,12 @@ func protoDeck(value store.Deck, catalog player.CatalogView, language language.L
 	var slot uint64 = 1
 	for _, card := range catalog.Cards {
 		for count := int64(0); count < value.Cards[card.ID]; count++ {
-			result.Slots = append(result.Slots, &deckpb.DeckSlot{SlotNumber: slot, CardInstance: &cardpb.CardInstance{CardId: card.ID, Lang: language, ExpansionId: expansions[card.ID]}})
+			deckSlot := &deckpb.DeckSlot{SlotNumber: slot, CardInstance: &cardpb.CardInstance{CardId: card.ID, Lang: language, ExpansionId: expansions[card.ID]}}
+			// The highlight is carried by the first copy of the card only.
+			if count == 0 {
+				deckSlot.MainCardType = deckpb.DeckMainCardType(value.MainCards[card.ID])
+			}
+			result.Slots = append(result.Slots, deckSlot)
 			slot++
 		}
 	}

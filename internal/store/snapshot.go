@@ -166,6 +166,28 @@ func (s *Store) Snapshot(ctx context.Context, playerID string) (Snapshot, error)
 			return Snapshot{}, err
 		}
 	}
+	// Zero balances are kept so that a group spent down to 0 still replaces the
+	// client's cached value on the next sync.
+	for _, spec := range []struct {
+		query  string
+		target *[]PackPointStock
+	}{{`SELECT group_id,quantity FROM player_pack_ceil_points WHERE player_id=? AND quantity>=0 ORDER BY group_id`, &result.PackCeilPoints}, {`SELECT guarantee_id,quantity FROM player_pack_guarantee_points WHERE player_id=? AND quantity>=0 ORDER BY guarantee_id`, &result.PackGuarantees}} {
+		rows, err := s.db.QueryContext(ctx, spec.query, playerID)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("load pack points: %w", err)
+		}
+		for rows.Next() {
+			var value PackPointStock
+			if err := rows.Scan(&value.GroupID, &value.Quantity); err != nil {
+				rows.Close()
+				return Snapshot{}, err
+			}
+			*spec.target = append(*spec.target, value)
+		}
+		if err := rows.Close(); err != nil {
+			return Snapshot{}, err
+		}
+	}
 	result.TutorialComplete = true
 	return result, nil
 }

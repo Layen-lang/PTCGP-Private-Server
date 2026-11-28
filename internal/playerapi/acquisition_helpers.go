@@ -1,11 +1,15 @@
 package playerapi
 
 import (
+	"context"
+	"log/slog"
 	"time"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	cardpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/card"
+	cardframe "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/card_frame"
+	cardskin "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/card_skin"
 	itempb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item"
 	itemacquisition "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item_acquisition"
 	languagepb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/language"
@@ -26,6 +30,102 @@ func acquisitionFromChanges(profile player.Profile, changes []store.ShopInventor
 			result.PokeGoldStates = append(result.PokeGoldStates, &itempb.PokeGold{Paid: false, Amount: uint64(change.Amount)})
 		}
 	}
+	includeItemState(result, profile, nil, result.AcquiredItems)
+	return result
+}
+
+// includeItemState adds to ItemState the post-transaction entries of the
+// cards, Flairs, frames, peripheral goods and profile decorations listed in
+// inventories, plus the stocks of extraCards (cards a request consumed).
+// Like the official server, ItemState then describes the touched resources
+// instead of repeating the whole collection in every response.
+func includeItemState(result *itemacquisition.ItemAcquisitionResult, profile player.Profile, extraCards []string, inventories ...*itempb.InventoryItems) {
+	if result == nil {
+		return
+	}
+	filter := &resourceFilter{cards: map[string]bool{}, peripherals: map[string]bool{}, decorations: map[string]bool{}}
+	for _, cardID := range extraCards {
+		filter.cards[cardID] = true
+	}
+	for _, items := range inventories {
+		for _, card := range items.GetCardInstances() {
+			filter.cards[card.GetCardInstance().GetCardId()] = true
+		}
+		for _, stock := range items.GetCardSkinStocks() {
+			filter.cards[stock.GetCardId()] = true
+		}
+		for _, stock := range items.GetCardFrameStocks() {
+			filter.cards[stock.GetCardId()] = true
+		}
+		for _, goods := range items.GetPeripheralGoods() {
+			filter.peripherals[goods.GetId()] = true
+		}
+		for _, decoration := range items.GetProfileDecorations() {
+			filter.decorations[decoration.GetId()] = true
+		}
+	}
+	if len(filter.cards)+len(filter.peripherals)+len(filter.decorations) == 0 {
+		if result.ItemState == nil {
+			result.ItemState = protoResources(profile, filter)
+		}
+		return
+	}
+	partial := protoResources(profile, filter)
+	if result.ItemState == nil {
+		result.ItemState = partial
+		return
+	}
+	state := result.ItemState
+	for _, stock := range partial.CardStocks {
+		if !hasCardStock(state.CardStocks, stock.GetCardId()) {
+			state.CardStocks = append(state.CardStocks, stock)
+		}
+	}
+	for _, stock := range partial.CardSkinStocks {
+		if !hasCardSkinStock(state.CardSkinStocks, stock.GetCardId(), stock.GetCardSkinId()) {
+			state.CardSkinStocks = append(state.CardSkinStocks, stock)
+		}
+	}
+	for _, stock := range partial.CardFrameStocks {
+		if !hasCardFrameStock(state.CardFrameStocks, stock.GetCardId(), stock.GetCardFrameId()) {
+			state.CardFrameStocks = append(state.CardFrameStocks, stock)
+		}
+	}
+	for _, goods := range partial.PeripheralGoods {
+		if !hasID(state.PeripheralGoods, goods.GetId()) {
+			state.PeripheralGoods = append(state.PeripheralGoods, goods)
+		}
+	}
+	for _, decoration := range partial.ProfileDecorations {
+		if !hasID(state.ProfileDecorations, decoration.GetId()) {
+			state.ProfileDecorations = append(state.ProfileDecorations, decoration)
+		}
+	}
+}
+
+func hasCardStock(values []*cardpb.CardStock, cardID string) bool {
+	for _, value := range values {
+		if value.GetCardId() == cardID {
+			return true
+		}
+	}
+	return false
+}
+
+func hasID[T interface{ GetId() string }](values []T, id string) bool {
+	for _, value := range values {
+		if value.GetId() == id {
+			return true
+		}
+	}
+	return false
+}
+
+// acquisitionWithCardDrops is acquisitionFromChanges plus the milestone drops
+// granted by recordCardAcquisitions for the same claim.
+func acquisitionWithCardDrops(profile player.Profile, changes []store.ShopInventoryChange, master player.CatalogView, drops []player.CardDrop) *itemacquisition.ItemAcquisitionResult {
+	result := acquisitionFromChanges(profile, changes, master)
+	applyCardDrops(result, drops, profile)
 	return result
 }
 
@@ -102,18 +202,112 @@ func appendCatalogItem(items *itempb.InventoryItems, change store.ShopInventoryC
 	case catalog.ItemTrade:
 		items.TradeItems = append(items.TradeItems, &itempb.TradeItem{Id: change.ID, Amount: amount})
 	case catalog.ItemPeripheral:
-		peripheralType := itempb.PeripheralGoods_Types_Type(definition.Variant + 1)
-		switch definition.Variant {
-		case 0:
-			peripheralType = itempb.PeripheralGoods_Types_TYPE_PLAY_MAT
-		case 1:
-			peripheralType = itempb.PeripheralGoods_Types_TYPE_DECK_SHIELD
-		}
-		items.PeripheralGoods = append(items.PeripheralGoods, &itempb.PeripheralGoods{Type: peripheralType, Id: change.ID, Amount: amount, ObtainedAt: timestamppb.New(time.Now().UTC())})
+		items.PeripheralGoods = append(items.PeripheralGoods, &itempb.PeripheralGoods{Type: peripheralGoodsType(definition.Variant), Id: change.ID, Amount: amount, ObtainedAt: timestamppb.New(time.Now().UTC())})
 	case catalog.ItemHiddenEvent:
 		// The current checked-in protocol schema has no dedicated hidden-event
 		// item message. Preserve the ID and quantity in the generic peripheral
 		// goods collection rather than dropping a successful shop reward.
 		items.PeripheralGoods = append(items.PeripheralGoods, &itempb.PeripheralGoods{Type: itempb.PeripheralGoods_Types_TYPE_UNSPECIFIED, Id: change.ID, Amount: amount, ObtainedAt: timestamppb.New(time.Now().UTC())})
 	}
+}
+
+// peripheralGoodsType converts PeripheralGoods.json Type (0 play mat, 1 deck
+// shield, 2 coin, 3 binder, 4 display board) to the protocol enum, whose first
+// two values are in the opposite order (1 deck shield, 2 play mat).
+func peripheralGoodsType(variant int) itempb.PeripheralGoods_Types_Type {
+	switch variant {
+	case 0:
+		return itempb.PeripheralGoods_Types_TYPE_PLAY_MAT
+	case 1:
+		return itempb.PeripheralGoods_Types_TYPE_DECK_SHIELD
+	case 2:
+		return itempb.PeripheralGoods_Types_TYPE_COIN_SKIN
+	case 3:
+		return itempb.PeripheralGoods_Types_TYPE_COLLECTION_FILE
+	case 4:
+		return itempb.PeripheralGoods_Types_TYPE_COLLECTION_BOARD
+	default:
+		return itempb.PeripheralGoods_Types_TYPE_UNSPECIFIED
+	}
+}
+
+// recordCardAcquisitions advances the card acquisition counters and grants the
+// Gold Frame / Flair milestone drops reached by the cards of one transaction.
+// The cards themselves are already committed, so a failure here is logged and
+// the drops are evaluated again on the next acquisition of the same card.
+func recordCardAcquisitions(ctx context.Context, players *player.Manager, playerID string, counts map[string]int64) []player.CardDrop {
+	drops, err := players.RecordCardAcquisitions(ctx, playerID, counts)
+	if err != nil {
+		slog.WarnContext(ctx, "card acquisition milestones were not recorded", "player_id", playerID, "error", err)
+	}
+	return drops
+}
+
+// cardCountsFromChanges keeps the card part of an inventory delta.
+func cardCountsFromChanges(changes []store.ShopInventoryChange) map[string]int64 {
+	counts := map[string]int64{}
+	for _, change := range changes {
+		if change.Kind == "card" && change.Amount > 0 {
+			counts[change.ID] += change.Amount
+		}
+	}
+	return counts
+}
+
+// applyCardDrops reports milestone drops like the official server reports
+// bright sand drops: in AcquiredItemStats, which drives the drop notification,
+// in the acquired and accepted inventories, and as post-transaction totals in
+// ItemState. profile must have been loaded after the drops were granted.
+func applyCardDrops(result *itemacquisition.ItemAcquisitionResult, drops []player.CardDrop, profile player.Profile) {
+	if result == nil || len(drops) == 0 {
+		return
+	}
+	if result.AcquiredItemStats == nil {
+		result.AcquiredItemStats = &itemacquisition.AcquiredItemStats{}
+	}
+	if result.AcquiredItems == nil {
+		result.AcquiredItems = &itempb.InventoryItems{}
+	}
+	if result.AcceptedItems == nil {
+		result.AcceptedItems = &itempb.InventoryItems{}
+	}
+	cardIDs := make([]string, 0, len(drops))
+	for _, drop := range drops {
+		cardIDs = append(cardIDs, drop.CardID)
+		switch drop.Kind {
+		case catalog.CosmeticCardFrame:
+			stock := func() *cardframe.CardFrameStock {
+				return &cardframe.CardFrameStock{CardId: drop.CardID, CardFrameId: drop.CosmeticID, Amount: uint64(drop.Amount)}
+			}
+			result.AcquiredItemStats.DroppedCardFrames = append(result.AcquiredItemStats.DroppedCardFrames, stock())
+			result.AcquiredItems.CardFrameStocks = append(result.AcquiredItems.CardFrameStocks, stock())
+			result.AcceptedItems.CardFrameStocks = append(result.AcceptedItems.CardFrameStocks, stock())
+		case catalog.CosmeticCardSkin:
+			stock := func() *cardskin.CardSkinStock {
+				return &cardskin.CardSkinStock{CardId: drop.CardID, CardSkinId: drop.CosmeticID, Amount: uint64(drop.Amount)}
+			}
+			result.AcquiredItemStats.DroppedCardSkins = append(result.AcquiredItemStats.DroppedCardSkins, stock())
+			result.AcquiredItems.CardSkinStocks = append(result.AcquiredItems.CardSkinStocks, stock())
+			result.AcceptedItems.CardSkinStocks = append(result.AcceptedItems.CardSkinStocks, stock())
+		}
+	}
+	includeItemState(result, profile, cardIDs)
+}
+
+func hasCardFrameStock(values []*cardframe.CardFrameStock, cardID, frameID string) bool {
+	for _, value := range values {
+		if value.GetCardId() == cardID && value.GetCardFrameId() == frameID {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCardSkinStock(values []*cardskin.CardSkinStock, cardID, skinID string) bool {
+	for _, value := range values {
+		if value.GetCardId() == cardID && value.GetCardSkinId() == skinID {
+			return true
+		}
+	}
+	return false
 }

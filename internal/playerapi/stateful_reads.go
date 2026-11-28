@@ -214,11 +214,12 @@ func (s startupMissionServer) CompleteV2(ctx context.Context, request *api.Missi
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot reload mission rewards")
 	}
-	return &api.MissionCompleteV2_Types_Response{ThemeDeckRecipeIds: recipes, ItemAcquisitionResult: acquisitionFromChanges(profile, rewards, s.players.Catalog())}, nil
+	return &api.MissionCompleteV2_Types_Response{ThemeDeckRecipeIds: recipes, ItemAcquisitionResult: acquisitionWithCardDrops(profile, rewards, s.players.Catalog(), drops)}, nil
 }
 func (s startupMissionServer) CompleteGroupRewardStepV1(ctx context.Context, request *api.MissionCompleteGroupRewardStepV1_Types_Request) (*api.MissionCompleteGroupRewardStepV1_Types_Response, error) {
 	current, err := currentPlayer(ctx)
@@ -229,11 +230,12 @@ func (s startupMissionServer) CompleteGroupRewardStepV1(ctx context.Context, req
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot reload mission group rewards")
 	}
-	return &api.MissionCompleteGroupRewardStepV1_Types_Response{ItemAcquisitionResult: acquisitionFromChanges(profile, rewards, s.players.Catalog())}, nil
+	return &api.MissionCompleteGroupRewardStepV1_Types_Response{ItemAcquisitionResult: acquisitionWithCardDrops(profile, rewards, s.players.Catalog(), drops)}, nil
 }
 
 type startupPlayerProfileServer struct {
@@ -333,10 +335,33 @@ func playerFor(ctx context.Context) (store.Player, error) {
 	return resolved, nil
 }
 
+// toProtoResources is the complete inventory sent by PlayerResources/SyncV1.
 func toProtoResources(p player.Profile) *resources.PlayerResources {
+	return protoResources(p, nil)
+}
+
+// resourceFilter limits the per-entry collections of PlayerResources to the
+// entries a transaction touched. These collections are the bulk of a full
+// inventory (card, Flair and frame stocks reach megabytes on a complete
+// collection); the totals of currencies, consumables and pack points stay
+// complete because they are small and many requests consume them.
+type resourceFilter struct {
+	cards       map[string]bool // card, Flair and frame stocks, by card ID
+	peripherals map[string]bool // peripheral goods, by ID
+	decorations map[string]bool // profile decorations, by ID
+}
+
+func (f *resourceFilter) card(id string) bool       { return f == nil || f.cards[id] }
+func (f *resourceFilter) peripheral(id string) bool { return f == nil || f.peripherals[id] }
+func (f *resourceFilter) decoration(id string) bool { return f == nil || f.decorations[id] }
+
+// protoResources builds PlayerResources; a nil filter keeps every entry.
+func protoResources(p player.Profile, filter *resourceFilter) *resources.PlayerResources {
 	result := &resources.PlayerResources{ExpStock: &item.ExpStock{CurrentLevel: int64(p.Player.Level), Exp: p.Player.Experience}}
 	for _, owned := range p.Cards {
-		result.CardStocks = append(result.CardStocks, protoCardStock(owned))
+		if filter.card(owned.Definition.ID) {
+			result.CardStocks = append(result.CardStocks, protoCardStock(owned))
+		}
 	}
 	for _, owned := range p.Currencies {
 		if owned.Definition.ProtocolType != 0 {
@@ -347,10 +372,16 @@ func toProtoResources(p player.Profile) *resources.PlayerResources {
 		amount := uint64(owned.Quantity)
 		switch owned.Definition.Kind {
 		case catalog.ItemPeripheral:
-			result.PeripheralGoods = append(result.PeripheralGoods, &item.PeripheralGoods{Type: item.PeripheralGoods_Types_Type(owned.Definition.Variant + 1), Id: owned.Definition.ID, Amount: amount, ObtainedAt: timestamppb.New(owned.ObtainedAt)})
+			if !filter.peripheral(owned.Definition.ID) {
+				continue
+			}
+			result.PeripheralGoods = append(result.PeripheralGoods, &item.PeripheralGoods{Type: peripheralGoodsType(owned.Definition.Variant), Id: owned.Definition.ID, Amount: amount, ObtainedAt: timestamppb.New(owned.ObtainedAt)})
 		case catalog.ItemHiddenEvent:
 			// Hidden-event items have no dedicated message in the checked-in
 			// schema; expose their ID through the generic item collection.
+			if !filter.peripheral(owned.Definition.ID) {
+				continue
+			}
 			result.PeripheralGoods = append(result.PeripheralGoods, &item.PeripheralGoods{Type: item.PeripheralGoods_Types_TYPE_UNSPECIFIED, Id: owned.Definition.ID, Amount: amount, ObtainedAt: timestamppb.New(owned.ObtainedAt)})
 		case catalog.ItemPackCharger:
 			result.PackPowerChargers = append(result.PackPowerChargers, &item.PackPowerCharger{Type: item.PackPowerCharger_Types_TYPE_LARGE, Amount: amount})
@@ -371,15 +402,40 @@ func toProtoResources(p player.Profile) *resources.PlayerResources {
 		}
 	}
 	for _, owned := range p.ProfileDecorations {
-		result.ProfileDecorations = append(result.ProfileDecorations, protoProfileDecoration(owned))
+		if filter.decoration(owned.Definition.ID) {
+			result.ProfileDecorations = append(result.ProfileDecorations, protoProfileDecoration(owned))
+		}
 	}
 	for _, owned := range p.CardSkins {
+		if !filter.card(owned.Card.ID) {
+			continue
+		}
 		result.CardSkinStocks = append(result.CardSkinStocks, &cardskin.CardSkinStock{CardId: owned.Card.ID, CardSkinId: owned.Definition.ID, Amount: uint64(owned.Quantity)})
 	}
 	for _, owned := range p.CardFrames {
+		if !filter.card(owned.Card.ID) {
+			continue
+		}
 		result.CardFrameStocks = append(result.CardFrameStocks, &cardframe.CardFrameStock{CardId: owned.Card.ID, CardFrameId: owned.Definition.ID, Amount: uint64(owned.Quantity)})
 	}
+	for _, owned := range p.PackCeilPoints {
+		result.PackCeilPoints = append(result.PackCeilPoints, &item.PackCeilPoint{Amount: owned.Quantity, PackCeilPointSharedGroupId: owned.GroupID})
+	}
+	for _, owned := range p.PackGuarantees {
+		result.PackGuaranteePoints = append(result.PackGuaranteePoints, &item.PackGuaranteePoint{Id: owned.GroupID, Amount: owned.Quantity})
+	}
 	return result
+}
+
+// packCeilPointBalance returns the player's cumulative Pack Point balance for
+// one shared group, as carried by PlayerResources and PackShop responses.
+func packCeilPointBalance(p player.Profile, groupID string) int64 {
+	for _, owned := range p.PackCeilPoints {
+		if owned.GroupID == groupID {
+			return owned.Quantity
+		}
+	}
+	return 0
 }
 
 func protoCardStock(owned player.OwnedCard) *cardresource.CardStock {

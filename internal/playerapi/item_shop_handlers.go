@@ -73,10 +73,6 @@ func (s itemShopServer) purchase(ctx context.Context, shopID, productID, transac
 		}
 		return result, nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	profile, err := s.players.Profile(ctx, current.ID)
-	if err != nil {
-		return result, nil, status.Error(codes.Internal, "cannot load shop inventory")
-	}
 	rewards := make([]store.ShopInventoryChange, 0, len(result.Rewards))
 	if !result.Replay {
 		for _, reward := range result.Rewards {
@@ -84,7 +80,12 @@ func (s itemShopServer) purchase(ctx context.Context, shopID, productID, transac
 			rewards = append(rewards, reward)
 		}
 	}
-	return result, acquisitionFromChanges(profile, rewards, s.players.Catalog()), nil
+	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
+	profile, err := s.players.Profile(ctx, current.ID)
+	if err != nil {
+		return result, nil, status.Error(codes.Internal, "cannot load shop inventory")
+	}
+	return result, acquisitionWithCardDrops(profile, rewards, s.players.Catalog(), drops), nil
 }
 
 func shopSummary(shopID, productID string, count int64) *shop.PurchaseSummary {

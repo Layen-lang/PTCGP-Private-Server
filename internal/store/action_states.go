@@ -21,9 +21,12 @@ type ActionTotal struct {
 }
 
 func (s *Store) AddAction(ctx context.Context, playerID string, key int32, target string, count int64, dated bool) error {
-	if key <= 0 || count <= 0 {
-		return nil
-	}
+	return s.AddActions(ctx, playerID, []ActionTotal{{Key: key, Target: target, Count: count}}, dated)
+}
+
+// AddActions increments several cumulative counters in one transaction. Each
+// stored count is monotonic: a new day starts from the previous maximum.
+func (s *Store) AddActions(ctx context.Context, playerID string, increments []ActionTotal, dated bool) error {
 	now := s.now().UTC()
 	date := ""
 	if dated {
@@ -34,24 +37,35 @@ func (s *Store) AddAction(ctx context.Context, playerID string, key int32, targe
 		return err
 	}
 	defer tx.Rollback()
-	var today int64
-	err = tx.QueryRowContext(ctx, `SELECT count FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=? AND action_date=?`, playerID, key, target, date).Scan(&today)
-	if err != nil && err != sql.ErrNoRows {
-		return err
-	}
-	if err == nil {
-		today += count
-	} else {
-		var historical int64
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(count),0) FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=?`, playerID, key, target).Scan(&historical)
+	changed := false
+	for _, increment := range increments {
+		key, target, count := increment.Key, increment.Target, increment.Count
+		if key <= 0 || count <= 0 {
+			continue
+		}
+		var today int64
+		err = tx.QueryRowContext(ctx, `SELECT count FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=? AND action_date=?`, playerID, key, target, date).Scan(&today)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == nil {
+			today += count
+		} else {
+			var historical int64
+			err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(count),0) FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=?`, playerID, key, target).Scan(&historical)
+			if err != nil {
+				return err
+			}
+			today = historical + count
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO player_action_states(player_id,action_key,action_target,action_date,count,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(player_id,action_key,action_target,action_date) DO UPDATE SET count=excluded.count,updated_at=excluded.updated_at`, playerID, key, target, date, today, now.Unix())
 		if err != nil {
 			return err
 		}
-		today = historical + count
+		changed = true
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO player_action_states(player_id,action_key,action_target,action_date,count,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(player_id,action_key,action_target,action_date) DO UPDATE SET count=excluded.count,updated_at=excluded.updated_at`, playerID, key, target, date, today, now.Unix())
-	if err != nil {
-		return err
+	if !changed {
+		return nil
 	}
 	return tx.Commit()
 }
@@ -59,8 +73,27 @@ func (s *Store) AddAction(ctx context.Context, playerID string, key int32, targe
 // ProjectActionTotals writes monotonic cumulative snapshots. It is used to
 // backfill counters from authoritative inventory data and never decreases a
 // total when cards are traded away or consumed.
+//
+// It runs on every action sync, so the current maxima are read with a single
+// grouped query and a write transaction is only opened for totals that grow.
 func (s *Store) ProjectActionTotals(ctx context.Context, playerID string, totals []ActionTotal) error {
 	if len(totals) == 0 {
+		return nil
+	}
+	latest, err := s.actionMaxima(ctx, playerID)
+	if err != nil {
+		return err
+	}
+	var increases []ActionTotal
+	for _, total := range totals {
+		if total.Key <= 0 || total.Count <= 0 {
+			continue
+		}
+		if total.Count > latest[actionTarget{key: total.Key, target: total.Target}] {
+			increases = append(increases, total)
+		}
+	}
+	if len(increases) == 0 {
 		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -70,16 +103,15 @@ func (s *Store) ProjectActionTotals(ctx context.Context, playerID string, totals
 	defer tx.Rollback()
 	now := s.now().UTC()
 	date := gameDayStart(now).Format("2006-01-02")
-	for _, total := range totals {
-		if total.Key <= 0 || total.Count <= 0 {
-			continue
-		}
-		var latest int64
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(count),0) FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=?`, playerID, total.Key, total.Target).Scan(&latest)
+	for _, total := range increases {
+		// Re-check inside the transaction: another request may have advanced
+		// the counter since the maxima were read.
+		var current int64
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(count),0) FROM player_action_states WHERE player_id=? AND action_key=? AND action_target=?`, playerID, total.Key, total.Target).Scan(&current)
 		if err != nil {
 			return err
 		}
-		if total.Count <= latest {
+		if total.Count <= current {
 			continue
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO player_action_states(player_id,action_key,action_target,action_date,count,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(player_id,action_key,action_target,action_date) DO UPDATE SET count=excluded.count,updated_at=excluded.updated_at`, playerID, total.Key, total.Target, date, total.Count, now.Unix())
@@ -90,8 +122,37 @@ func (s *Store) ProjectActionTotals(ctx context.Context, playerID string, totals
 	return tx.Commit()
 }
 
+type actionTarget struct {
+	key    int32
+	target string
+}
+
+func (s *Store) actionMaxima(ctx context.Context, playerID string) (map[actionTarget]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT action_key,action_target,MAX(count) FROM player_action_states WHERE player_id=? GROUP BY action_key,action_target`, playerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := map[actionTarget]int64{}
+	for rows.Next() {
+		var key int32
+		var target string
+		var count int64
+		if err := rows.Scan(&key, &target, &count); err != nil {
+			return nil, err
+		}
+		result[actionTarget{key: key, target: target}] = count
+	}
+	return result, rows.Err()
+}
+
+// LatestActionTotals returns the current cumulative count of every counter.
+// Every writer keeps counts monotonic (AddActions starts a new day from the
+// previous maximum and ProjectActionTotals never lowers a value), so the
+// latest row of a counter is also its maximum. The grouped MAX avoids a
+// correlated subquery that took over a second on large collections.
 func (s *Store) LatestActionTotals(ctx context.Context, playerID string) ([]ActionTotal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.action_key,a.action_target,a.count FROM player_action_states a WHERE a.player_id=? AND NOT EXISTS (SELECT 1 FROM player_action_states b WHERE b.player_id=a.player_id AND b.action_key=a.action_key AND b.action_target=a.action_target AND (b.action_date>a.action_date OR (b.action_date=a.action_date AND b.updated_at>a.updated_at))) ORDER BY a.action_key,a.action_target`, playerID)
+	rows, err := s.db.QueryContext(ctx, `SELECT action_key,action_target,MAX(count) FROM player_action_states WHERE player_id=? GROUP BY action_key,action_target ORDER BY action_key,action_target`, playerID)
 	if err != nil {
 		return nil, err
 	}

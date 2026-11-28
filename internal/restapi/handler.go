@@ -82,12 +82,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/location/v1/estimate_country":
 		writeJSON(w, http.StatusOK, map[string]string{"country": "FR"})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/badword/v1/check_word":
-		writeJSON(w, http.StatusOK, map[string]any{"results": []any{}})
+		h.checkWord(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/healthz":
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "appVersion": h.profile.AppVersion})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unsupported local endpoint"})
 	}
+}
+
+// badWordResult is one entry of the official word-filter response. The game
+// expects one entry per submitted text and accepts the text when rejectedBy
+// is null; an empty results list is read as a rejection.
+type badWordResult struct {
+	RejectedBy *string `json:"rejectedBy"`
+	Text       string  `json:"text"`
+}
+
+// checkWord accepts every text, like the official service does for a clean
+// name: {"results":[{"rejectedBy":null,"text":"Hello"}]}.
+func (h *Handler) checkWord(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid word-filter form"})
+		return
+	}
+	results := []badWordResult{}
+	for _, text := range r.PostForm["text"] {
+		results = append(results, badWordResult{Text: text})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 func isPushChannelPath(path string) bool {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -79,6 +80,7 @@ type FeedChallengeResult struct {
 	Card   catalog.Card
 	State  store.ChallengeState
 	Replay bool
+	Drops  []CardDrop
 }
 
 type ShopPurchaseResult struct {
@@ -168,6 +170,8 @@ type Profile struct {
 	ProfileDecorations []OwnedCosmetic
 	CardSkins          []OwnedCardCosmetic
 	CardFrames         []OwnedCardCosmetic
+	PackCeilPoints     []store.PackPointStock
+	PackGuarantees     []store.PackPointStock
 	Tutorial           []store.TutorialStep
 	TutorialComplete   bool
 	RequiredExperience int64
@@ -267,6 +271,8 @@ func (m *Manager) Profile(ctx context.Context, playerID string) (Profile, error)
 	result := Profile{
 		Player: snapshot.Player, Settings: snapshot.Settings, Tutorial: m.tutorialCompletions(),
 		TutorialComplete: true,
+		PackCeilPoints:   append([]store.PackPointStock(nil), snapshot.PackCeilPoints...),
+		PackGuarantees:   append([]store.PackPointStock(nil), snapshot.PackGuarantees...),
 	}
 	result.EmblemIDs, err = m.state.SelectedEmblems(ctx, playerID)
 	if err != nil {
@@ -870,6 +876,27 @@ func (m *Manager) SaveDeck(ctx context.Context, playerID string, deck store.Deck
 	if total > 20 {
 		return store.Deck{}, validation("deck cannot contain more than 20 cards")
 	}
+	// Keep only highlights that point at a card of the deck, one card per
+	// position, so a stale highlight never rejects an otherwise valid save.
+	highlights := map[string]int32{}
+	used := map[int32]bool{}
+	cardIDs := make([]string, 0, len(deck.MainCards))
+	for cardID := range deck.MainCards {
+		cardIDs = append(cardIDs, cardID)
+	}
+	sort.Strings(cardIDs)
+	for _, cardID := range cardIDs {
+		kind := deck.MainCards[cardID]
+		if kind < 1 || kind > 3 || used[kind] || deck.Cards[cardID] <= 0 {
+			continue
+		}
+		used[kind] = true
+		highlights[cardID] = kind
+	}
+	deck.MainCards = highlights
+	if deck.PublicSetting < 0 || deck.PublicSetting > 3 {
+		deck.PublicSetting = 0
+	}
 	return m.state.SaveDeck(ctx, playerID, deck)
 }
 
@@ -919,14 +946,9 @@ func (m *Manager) HealEventPower(ctx context.Context, playerID, eventID string, 
 }
 
 func (m *Manager) ExchangePackPoints(ctx context.Context, playerID, transactionID, groupID, cardID string, amount int64) (int64, bool, error) {
-	card, err := m.catalog.Card(cardID)
+	price, err := m.catalog.PackCeilPointPrice(groupID, cardID)
 	if err != nil {
-		return 0, false, validation("unknown pack point card %q", cardID)
-	}
-	prices := map[int]int64{100: 35, 200: 70, 300: 150, 400: 500, 500: 400, 600: 1250, 700: 1250, 800: 1500, 830: 1000, 860: 1350, 900: 2500}
-	price := prices[card.Rarity]
-	if price == 0 {
-		return 0, false, validation("card rarity cannot be exchanged")
+		return 0, false, validation("card %q cannot be exchanged for pack points of %q: %v", cardID, groupID, err)
 	}
 	return m.state.ExchangePackPoints(ctx, playerID, transactionID, groupID, cardID, amount, price)
 }
@@ -1287,7 +1309,14 @@ func (m *Manager) GiveCard(ctx context.Context, senderID, receiverID, cardID, ex
 	if !foundExpansion {
 		return store.GiveCardHistory{}, fmt.Errorf("%w: card is not in expansion %q", ErrValidation, expansionID)
 	}
-	return m.state.GiveCard(ctx, senderID, receiverID, cardID, expansionID, language)
+	history, err := m.state.GiveCard(ctx, senderID, receiverID, cardID, expansionID, language)
+	if err != nil {
+		return history, err
+	}
+	// The receiver is not part of this request: a drop reached by the gift is
+	// granted now and appears in their next resource sync.
+	_, _ = m.RecordCardAcquisitions(ctx, receiverID, map[string]int64{cardID: 1})
+	return history, nil
 }
 
 func (m *Manager) GiveCardHistories(ctx context.Context, playerID string, since time.Time) ([]store.GiveCardHistory, error) {
@@ -1354,8 +1383,15 @@ func (m *Manager) RejectTrade(ctx context.Context, playerID, sessionID string) (
 	return m.state.RejectTrade(ctx, playerID, sessionID)
 }
 
-func (m *Manager) ReceiveTradeOutcome(ctx context.Context, playerID, sessionID string) (store.TradeSession, store.TradeCard, error) {
-	return m.state.ReceiveTradeOutcome(ctx, playerID, sessionID)
+// ReceiveTradeOutcome gives the traded card to playerID once. Drops are only
+// returned by the call that actually delivered the card.
+func (m *Manager) ReceiveTradeOutcome(ctx context.Context, playerID, sessionID string) (store.TradeSession, store.TradeCard, []CardDrop, error) {
+	session, outcome, delivered, err := m.state.ReceiveTradeOutcomeOnce(ctx, playerID, sessionID)
+	if err != nil || !delivered {
+		return session, outcome, nil, err
+	}
+	drops, err := m.RecordCardAcquisitions(ctx, playerID, map[string]int64{outcome.CardID: 1})
+	return session, outcome, drops, err
 }
 
 func (m *Manager) ReceiveTradeDeposit(ctx context.Context, playerID, sessionID string) (store.TradeSession, store.TradeCard, []byte, store.TradeState, error) {
@@ -1590,12 +1626,16 @@ func (m *Manager) ChallengeFeed(ctx context.Context, playerID, feedID, transacti
 	}
 	cost := feedChallengeCost(card.Rarity)
 	state, replay, err := m.state.CommitFeedChallenge(ctx, playerID, feedID, transactionID, cardID, cost)
+	var drops []CardDrop
 	if err == nil && !replay {
 		if actionErr := m.state.AddAction(ctx, playerID, 8, "", 1, true); actionErr != nil {
 			return FeedChallengeResult{}, actionErr
 		}
+		if drops, err = m.RecordCardAcquisitions(ctx, playerID, map[string]int64{cardID: 1}); err != nil {
+			return FeedChallengeResult{}, err
+		}
 	}
-	return FeedChallengeResult{Entry: entry, Card: card, State: state, Replay: replay}, err
+	return FeedChallengeResult{Entry: entry, Card: card, State: state, Replay: replay, Drops: drops}, err
 }
 
 func feedChallengeCost(rarity int) int64 {

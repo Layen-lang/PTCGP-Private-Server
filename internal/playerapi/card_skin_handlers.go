@@ -106,5 +106,16 @@ func (s cardSkinServer) ExchangeV2(ctx context.Context, request *api.CardSkinExc
 			response.ItemAcquisitionResult.AcceptedItems.CardSkinStocks = append(response.ItemAcquisitionResult.AcceptedItems.CardSkinStocks, stock)
 		}
 	}
+	// The exchange consumed copies of the listed cards: report their new stocks.
+	var consumed []string
+	for index, input := range inputs {
+		consumed = append(consumed, input.ResourceCardIDs...)
+		if index < len(counts) {
+			if definition, lookupErr := s.players.CardExchangeDefinition(counts[index].CatalogID); lookupErr == nil {
+				consumed = append(consumed, definition.CardID)
+			}
+		}
+	}
+	includeItemState(response.ItemAcquisitionResult, profile, consumed, response.ItemAcquisitionResult.AcquiredItems)
 	return response, nil
 }

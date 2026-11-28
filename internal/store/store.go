@@ -83,6 +83,14 @@ type CardCosmeticStock struct {
 	Quantity           int64
 }
 
+// PackPointStock is a balance keyed by a pack point group: a Pack Point
+// shared group for player_pack_ceil_points, or a guarantee ID for
+// player_pack_guarantee_points.
+type PackPointStock struct {
+	GroupID  string
+	Quantity int64
+}
+
 type TutorialStep struct {
 	TutorialID string
 	Step       int64
@@ -105,6 +113,8 @@ type Snapshot struct {
 	ProfileDecorations []CosmeticStock
 	CardSkins          []CardCosmeticStock
 	CardFrames         []CardCosmeticStock
+	PackCeilPoints     []PackPointStock
+	PackGuarantees     []PackPointStock
 	Tutorial           []TutorialStep
 	TutorialComplete   bool
 }

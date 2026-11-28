@@ -332,6 +332,12 @@ func (s *Store) ExchangePackPoints(ctx context.Context, playerID, transactionID,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO player_cards(player_id,card_id,quantity,first_received_at,last_received_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,card_id) DO UPDATE SET quantity=quantity+excluded.quantity,last_received_at=excluded.last_received_at`, playerID, cardID, amount, now, now); err != nil {
 		return 0, false, err
 	}
+	if err := addCardInAccountLanguage(ctx, tx, playerID, cardID, amount); err != nil {
+		return 0, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE players SET state_version=state_version+1,updated_at=? WHERE player_id=?`, now, playerID); err != nil {
+		return 0, false, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO pack_shop_exchanges(player_id,transaction_id,group_id,card_id,amount,cost,created_at) VALUES(?,?,?,?,?,?,?)`, playerID, transactionID, groupID, cardID, amount, cost, now); err != nil {
 		return 0, false, err
 	}

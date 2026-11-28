@@ -13,6 +13,7 @@ import (
 	cardexchange "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/card_exchange"
 	feedpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/feed"
 	itempb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item"
+	itemacquisition "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item_acquisition"
 	languagepb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/language"
 	orderpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/order"
 	packpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/pack"
@@ -51,11 +52,12 @@ func (s playerLevelServer) MayLevelUpV1(ctx context.Context, _ *api.PlayerLevelM
 	if err != nil {
 		return nil, status.Error(codes.Internal, "player level unavailable")
 	}
+	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(result.Changes))
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "player inventory unavailable")
 	}
-	return &api.PlayerLevelMayLevelUpV1_Types_Response{PreviousLevel: int64(result.PreviousLevel), CurrentLevel: int64(result.CurrentLevel), Exp: profile.Player.Experience, ItemAcquisitionResult: acquisitionFromChanges(profile, result.Changes, s.players.Catalog())}, nil
+	return &api.PlayerLevelMayLevelUpV1_Types_Response{PreviousLevel: int64(result.PreviousLevel), CurrentLevel: int64(result.CurrentLevel), Exp: profile.Player.Experience, ItemAcquisitionResult: acquisitionWithCardDrops(profile, result.Changes, s.players.Catalog(), drops)}, nil
 }
 
 type tutorialServer struct {
@@ -89,11 +91,21 @@ func (s tutorialServer) CompleteV1(ctx context.Context, request *api.TutorialCom
 	if err != nil {
 		return nil, err
 	}
+	drops := s.recordTutorialCards(ctx, current.ID, result)
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "tutorial inventory unavailable")
 	}
-	return &api.TutorialCompleteV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), ItemAcquisitionResult: acquisitionFromChanges(profile, result.Changes, s.players.Catalog())}, nil
+	return &api.TutorialCompleteV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), ItemAcquisitionResult: acquisitionWithCardDrops(profile, result.Changes, s.players.Catalog(), drops)}, nil
+}
+
+// recordTutorialCards counts the cards of a first tutorial grant; replays
+// return the original changes and must not count them twice.
+func (s tutorialServer) recordTutorialCards(ctx context.Context, playerID string, result player.TutorialGrantResult) []player.CardDrop {
+	if result.Replay {
+		return nil
+	}
+	return recordCardAcquisitions(ctx, s.players, playerID, cardCountsFromChanges(result.Changes))
 }
 
 func (s tutorialServer) ChallengeFeedV1(ctx context.Context, request *api.TutorialChallengeFeedV1_Types_Request) (*api.TutorialChallengeFeedV1_Types_Response, error) {
@@ -114,13 +126,14 @@ func (s tutorialServer) ChallengeFeedV1(ctx context.Context, request *api.Tutori
 	if err != nil {
 		return nil, err
 	}
+	drops := s.recordTutorialCards(ctx, current.ID, result)
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "tutorial feed reward unavailable")
 	}
 	language := languageForProfile(profile)
 	card := tutorialCardInstance(s.players, feed.RewardCardID, language)
-	response := &api.TutorialChallengeFeedV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), PickedSubstitutionItem: &itempb.InventoryItems{}, ChallengePower: localChallengePower(), ItemAcquisitionResult: acquisitionFromChanges(profile, result.Changes, s.players.Catalog())}
+	response := &api.TutorialChallengeFeedV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), PickedSubstitutionItem: &itempb.InventoryItems{}, ChallengePower: localChallengePower(), ItemAcquisitionResult: acquisitionWithCardDrops(profile, result.Changes, s.players.Catalog(), drops)}
 	response.PickedCards = []*cardpb.CardInstance{card}
 	for _, owned := range profile.Cards {
 		if owned.Definition.ID == feed.RewardCardID {
@@ -154,11 +167,12 @@ func (s tutorialServer) ChoiceExchangeRouteV1(ctx context.Context, request *api.
 	if err != nil {
 		return nil, err
 	}
+	drops := s.recordTutorialCards(ctx, current.ID, result)
 	profile, err := s.players.Profile(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "tutorial route inventory unavailable")
 	}
-	return &api.TutorialChoiceExchangeRouteV1_Types_Response{ExchangeRouteType: cardexchange.PlayerCardExchangeRouteType(route.RouteType), UnpackOrder: tutorialUnpackOrder(s.players, profile, opening.PackID, opening.Packs[0], ""), ItemAcquisitionResult: acquisitionFromChanges(profile, result.Changes, s.players.Catalog()), TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep()}, nil
+	return &api.TutorialChoiceExchangeRouteV1_Types_Response{ExchangeRouteType: cardexchange.PlayerCardExchangeRouteType(route.RouteType), UnpackOrder: tutorialUnpackOrder(s.players, profile, opening.PackID, opening.Packs[0], ""), ItemAcquisitionResult: acquisitionWithCardDrops(profile, result.Changes, s.players.Catalog(), drops), TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep()}, nil
 }
 
 func (s tutorialServer) GetFeedTimelineV1(ctx context.Context, _ *api.TutorialGetFeedTimelineV1_Types_Request) (*api.TutorialGetFeedTimelineV1_Types_Response, error) {
@@ -215,6 +229,7 @@ func (s tutorialServer) PackPurchaseV1(ctx context.Context, request *api.Tutoria
 	if err != nil {
 		return nil, err
 	}
+	drops := s.recordTutorialCards(ctx, current.ID, result)
 	opening.ExperienceReward = setting.Experience
 	opening.CeilPointReward = setting.CeilPoints
 	opening.TransactionID = tutorialPackTransactionID(current.ID, request.GetTutorialId(), request.GetTutorialStep(), opening.PackID)
@@ -241,7 +256,13 @@ func (s tutorialServer) PackPurchaseV1(ctx context.Context, request *api.Tutoria
 			acquired.PackGranteePoints = []*itempb.PackGuaranteePoint{{Id: setting.GuaranteeID, Amount: 1}}
 		}
 	}
-	return &api.TutorialPackPurchaseV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), UnpackOrder: tutorialUnpackOrder(s.players, profile, opening.PackID, opening.Packs[0], opening.TransactionID), ItemAcquisitionResult: packPurchaseAcquisition(profile, acquired, counts, opening, language)}, nil
+	return &api.TutorialPackPurchaseV1_Types_Response{TutorialId: request.GetTutorialId(), TutorialStep: request.GetTutorialStep(), UnpackOrder: tutorialUnpackOrder(s.players, profile, opening.PackID, opening.Packs[0], opening.TransactionID), ItemAcquisitionResult: tutorialPackAcquisition(profile, acquired, counts, opening, language, drops)}, nil
+}
+
+func tutorialPackAcquisition(profile player.Profile, acquired *itempb.InventoryItems, counts map[string]int64, opening store.PackOpening, language languagepb.Language, drops []player.CardDrop) *itemacquisition.ItemAcquisitionResult {
+	result := packPurchaseAcquisition(profile, acquired, counts, opening, language)
+	applyCardDrops(result, drops, profile)
+	return result
 }
 
 func (s tutorialServer) grant(ctx context.Context, playerID string, input player.TutorialGrantInput) (player.TutorialGrantResult, error) {
