@@ -6,6 +6,7 @@ import (
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
+	itemacquisition "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item_acquisition"
 	solopb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/solo_battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"google.golang.org/grpc/codes"
@@ -61,22 +62,12 @@ func (s startupSoloBattleServer) FinishEventBattleV1(ctx context.Context, reques
 	if err != nil {
 		return nil, err
 	}
-	first, err := s.players.FinishSoloBattle(ctx, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()))
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if int32(request.GetResultType()) == 1 {
-		if err := s.players.AddAction(ctx, current.ID, player.ActionPVEWon, request.GetBattleId(), 1, true); err != nil {
-			return nil, status.Error(codes.Internal, "cannot record solo battle win")
-		}
-	}
-	tries, err := saveSoloBattleTryProgresses(ctx, s.players, current.ID, request.GetBattleId(), request.GetBattleTryProgresses())
+	outcome, acquisition, err := finishSoloBattle(ctx, s.players, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()), request.GetBattleTryProgresses())
 	if err != nil {
 		return nil, err
 	}
-	profile, _ := s.players.Profile(ctx, current.ID)
-	state, _ := s.players.EventPower(ctx, current.ID, request.GetBattleId())
-	return &api.SoloBattleFinishEventBattleV1_Types_Response{IsFirstClear: first, BattleTries: protoSoloBattleTryResults(tries), ItemAcquisitionResult: emptyItemAcquisitionResult(profile), EventPower: protoEventPower(state)}, nil
+	state, _ := s.players.EventPower(ctx, current.ID, outcome.BattleID)
+	return &api.SoloBattleFinishEventBattleV1_Types_Response{IsFirstClear: outcome.FirstClear, BattleTries: protoSoloBattleTryResults(outcome.Tries), DroppedRewardIds: outcome.DroppedRewardIDs, ItemAcquisitionResult: acquisition, EventPower: protoEventPower(state)}, nil
 }
 
 func (s startupSoloBattleServer) HealEventPowerV1(ctx context.Context, request *api.SoloBattleHealEventPowerV1_Types_Request) (*api.SoloBattleHealEventPowerV1_Types_Response, error) {
@@ -129,21 +120,37 @@ func (s startupSoloBattleServer) FinishRandomBattleV1(ctx context.Context, reque
 	if err != nil {
 		return nil, err
 	}
-	first, err := s.players.FinishSoloBattle(ctx, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()))
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if int32(request.GetResultType()) == 1 {
-		if err := s.players.AddAction(ctx, current.ID, player.ActionPVEWon, request.GetBattleId(), 1, true); err != nil {
-			return nil, status.Error(codes.Internal, "cannot record solo battle win")
-		}
-	}
-	tries, err := saveSoloBattleTryProgresses(ctx, s.players, current.ID, request.GetBattleId(), request.GetBattleTryProgresses())
+	outcome, acquisition, err := finishSoloBattle(ctx, s.players, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()), request.GetBattleTryProgresses())
 	if err != nil {
 		return nil, err
 	}
-	profile, _ := s.players.Profile(ctx, current.ID)
-	return &api.SoloBattleFinishRandomBattleV1_Types_Response{IsFirstClear: first, BattleTries: protoSoloBattleTryResults(tries), ItemAcquisitionResult: emptyItemAcquisitionResult(profile)}, nil
+	return &api.SoloBattleFinishRandomBattleV1_Types_Response{IsFirstClear: outcome.FirstClear, BattleTries: protoSoloBattleTryResults(outcome.Tries), DroppedRewardIds: outcome.DroppedRewardIDs, ItemAcquisitionResult: acquisition}, nil
+}
+
+// finishSoloBattle closes a solo battle, grants its rewards and builds the
+// acquisition result shared by the stepup, random and event battles.
+func finishSoloBattle(ctx context.Context, players *player.Manager, playerID, token string, result int32, progresses []*solopb.SoloBattleTryProgress) (player.SoloBattleOutcome, *itemacquisition.ItemAcquisitionResult, error) {
+	states := make([]store.SoloBattleTryState, 0, len(progresses))
+	for _, progress := range progresses {
+		if progress != nil {
+			states = append(states, store.SoloBattleTryState{ID: progress.GetBattleTryId(), CurrentCount: progress.GetCurrentCount()})
+		}
+	}
+	outcome, err := players.FinishSoloBattle(ctx, playerID, token, result, states)
+	if err != nil {
+		return player.SoloBattleOutcome{}, nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if outcome.Finished && result == 1 {
+		if err := players.AddAction(ctx, playerID, player.ActionPVEWon, outcome.BattleID, 1, true); err != nil {
+			return player.SoloBattleOutcome{}, nil, status.Error(codes.Internal, "cannot record solo battle win")
+		}
+	}
+	drops := recordCardAcquisitions(ctx, players, playerID, cardCountsFromChanges(outcome.Rewards))
+	profile, err := players.Profile(ctx, playerID)
+	if err != nil {
+		return player.SoloBattleOutcome{}, nil, status.Error(codes.Internal, "cannot load local profile")
+	}
+	return outcome, acquisitionWithCardDrops(profile, outcome.Rewards, players.Catalog(), drops), nil
 }
 
 func useRentalDeck(ctx context.Context, players *player.Manager, playerID string, deck *solopb.SoloBattleDeck) (int64, error) {

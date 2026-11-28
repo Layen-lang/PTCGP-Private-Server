@@ -24,6 +24,19 @@ func acquisitionFromChanges(profile player.Profile, changes []store.ShopInventor
 	result := emptyItemAcquisitionResult(profile)
 	language := languageForProfile(profile)
 	for _, change := range changes {
+		if change.Route != 0 {
+			// Sent to the present box: reported as a present, received later.
+			present := presentItemFromAward(store.PresentAward{Kind: change.Kind, ID: change.ID, SubID: change.SubID, Amount: change.Amount}, change.Route, master, language)
+			present.PresentId = change.PresentID
+			present.CreatedAt = timestamppb.New(time.Now().UTC())
+			result.Presents = append(result.Presents, present)
+			continue
+		}
+		if change.Kind == "exp" && change.Amount > 0 {
+			result.AcquiredItems.Exps = append(result.AcquiredItems.Exps, &itempb.Exp{Amount: change.Amount})
+			result.AcceptedItems.Exps = append(result.AcceptedItems.Exps, &itempb.Exp{Amount: change.Amount})
+			continue
+		}
 		appendInventoryChange(result.AcquiredItems, change, master, language)
 		appendInventoryChange(result.AcceptedItems, change, master, language)
 		if change.Kind == "poke_gold" && change.Amount > 0 {
@@ -247,7 +260,8 @@ func recordCardAcquisitions(ctx context.Context, players *player.Manager, player
 func cardCountsFromChanges(changes []store.ShopInventoryChange) map[string]int64 {
 	counts := map[string]int64{}
 	for _, change := range changes {
-		if change.Kind == "card" && change.Amount > 0 {
+		// Cards sent to the present box are counted when they are received.
+		if change.Kind == "card" && change.Amount > 0 && change.Route == 0 {
 			counts[change.ID] += change.Amount
 		}
 	}

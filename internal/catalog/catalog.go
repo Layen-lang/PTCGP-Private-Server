@@ -175,6 +175,28 @@ type ShopProduct struct {
 	ProductType             int
 	Price, MaxAmount        int64
 	ContentIDs              []string
+	ExtraIDs                []string // bonus items (ItemShopExtra.json), sent as presents
+}
+
+// Reward is one row of a reward table such as SoloBattleReward.json.
+// ProbabilityPerMil applies to drop rewards; once-only rewards leave it 0.
+type Reward struct {
+	ID, ItemID, ExpansionID string
+	ItemType                int
+	Amount                  int64
+	ProbabilityPerMil       int
+}
+
+// SoloBattleTry is a solo battle objective with its completion rewards.
+type SoloBattleTry struct {
+	ID            string
+	CompleteCount int64
+	RewardIDs     []string
+}
+
+// PresentBoxSettings are the receive limits of PresentBoxSetting.json.
+type PresentBoxSettings struct {
+	MaxReceiveLimit, MaxReceivePackLimit, MaxPackOpenBatchSize int
 }
 
 type ProfileMessage struct{ ID, Text string }
@@ -193,8 +215,9 @@ type RentalDeck struct {
 }
 
 type SoloBattle struct {
-	ID     string
-	TryIDs []string
+	ID                            string
+	TryIDs                        []string
+	ClearRewardIDs, DropRewardIDs []string
 }
 
 type Mission struct {
@@ -278,6 +301,11 @@ type Catalog struct {
 	cardSkinCompatibilities  []CardCosmeticGrant
 	cardFrameCompatibilities []CardCosmeticGrant
 	cardMilestoneDrops       map[string][]CardMilestoneDrop
+	soloBattleTries          map[string]SoloBattleTry
+	soloBattleRewards        map[string][]Reward
+	presentMessages          map[int32]string
+	presentBox               PresentBoxSettings
+	shopExtras               map[string]ShopContent
 	packCeilPointPrices      map[int]int64
 	packCeilPointGroups      map[string]packCeilPointGroup
 	cardExchanges            map[string]CardExchange
@@ -326,7 +354,7 @@ func OpenLocale(root, locale, fallback string) (*Catalog, error) {
 		cards: map[string]Card{}, expansions: map[string]Expansion{}, packs: map[string]Pack{},
 		packTables: map[string]PackTable{}, packProducts: map[string]PackProduct{}, specialPackProducts: map[string]SpecialPackProduct{},
 		items: map[string]Item{}, currencies: map[string]Currency{}, levels: map[int]Level{}, cosmetics: map[string]Cosmetic{}, profileMessages: map[string]ProfileMessage{}, cardExchanges: map[string]CardExchange{}, shopContents: map[string]ShopContent{}, shopProducts: map[string]ShopProduct{}, trophies: map[string]Trophy{}, rentalDecks: map[string]RentalDeck{}, soloBattles: map[string]SoloBattle{}, missions: map[string]Mission{}, missionRewards: map[string]MissionReward{}, missionGroupSteps: map[string]MissionGroupRewardStep{}, tutorialRewards: map[string]TutorialReward{}, tutorialRoutes: map[string]TutorialExchangeRoute{}, tutorialFeeds: map[int32]TutorialFeed{}, levelRewards: map[int][]LevelReward{},
-		cardMilestoneDrops: map[string][]CardMilestoneDrop{}, packCeilPointPrices: map[int]int64{}, packCeilPointGroups: map[string]packCeilPointGroup{},
+		cardMilestoneDrops: map[string][]CardMilestoneDrop{}, soloBattleTries: map[string]SoloBattleTry{}, soloBattleRewards: map[string][]Reward{}, presentMessages: map[int32]string{}, shopExtras: map[string]ShopContent{}, packCeilPointPrices: map[int]int64{}, packCeilPointGroups: map[string]packCeilPointGroup{},
 	}
 	if err := c.load(); err != nil {
 		return nil, err
@@ -567,6 +595,42 @@ func (c *Catalog) SoloBattle(id string) (SoloBattle, error) {
 	v.TryIDs = append([]string(nil), v.TryIDs...)
 	return v, nil
 }
+
+// SoloBattleTry returns a solo battle objective.
+func (c *Catalog) SoloBattleTry(id string) (SoloBattleTry, bool) {
+	v, ok := c.soloBattleTries[id]
+	v.RewardIDs = append([]string(nil), v.RewardIDs...)
+	return v, ok
+}
+
+// SoloBattleRewards returns the rows of one SoloBattleReward.json reward ID.
+func (c *Catalog) SoloBattleRewards(id string) []Reward {
+	return append([]Reward(nil), c.soloBattleRewards[id]...)
+}
+
+// PresentMessageMSID returns the message key shown for a present route.
+func (c *Catalog) PresentMessageMSID(route int32) string { return c.presentMessages[route] }
+
+func (c *Catalog) PresentBoxSettings() PresentBoxSettings { return c.presentBox }
+
+// ShopExtra returns a bonus item of ItemShopExtra.json.
+func (c *Catalog) ShopExtra(id string) (ShopContent, error) {
+	v, ok := c.shopExtras[id]
+	if !ok {
+		return ShopContent{}, unknown("shop extra", id)
+	}
+	return v, nil
+}
+
+// msidKey keeps the message identifier of an extracted "KEY  (text)" value.
+func msidKey(value string) string {
+	value = strings.TrimSpace(value)
+	if end := strings.Index(value, "  ("); end >= 0 {
+		return value[:end]
+	}
+	return value
+}
+
 func (c *Catalog) Mission(id string) (Mission, error) {
 	v, ok := c.missions[id]
 	if !ok {
@@ -784,7 +848,7 @@ type shopProductRow struct {
 	ProductID, ShopID, PriceUnitID, LimitID string
 	ProductType, LimitType                  int
 	Price                                   int64
-	ContentIDs                              []string
+	ContentIDs, ExtraIDs                    []string
 }
 type shopLimitRow struct {
 	LimitID      string
@@ -851,8 +915,30 @@ type rentalDeckRow struct {
 	UsableLimitCount int64
 }
 type soloBattleRow struct {
-	BattleID     string
-	BattleTryIDs []string
+	BattleID                                    string
+	BattleTryIDs, ClearRewardIDs, DropRewardIDs []string
+}
+type soloBattleTryRow struct {
+	BattleTryID   string
+	CompleteCount int64
+	RewardIDs     []string
+}
+type soloBattleRewardRow struct {
+	RewardID, ItemID, ExpansionID string
+	ItemType, ProbabilityPerMil   int
+	Amount                        int64
+}
+type shopExtraRow struct {
+	ExtraID, ItemID, ExpansionID string
+	ItemType                     int
+	Amount                       int64
+}
+type presentMessageRow struct {
+	MSID  string
+	Route int32
+}
+type presentBoxSettingRow struct {
+	MaxReceiveLimit, MaxReceivePackLimit, MaxPackOpenBatchSize int
 }
 type missionRow struct {
 	ID                       string
@@ -1068,8 +1154,37 @@ func (c *Catalog) loadGameplayDefinitions() error {
 			if row.BattleID == "" {
 				return fmt.Errorf("validate %s: empty battle identifier", table)
 			}
-			c.soloBattles[row.BattleID] = SoloBattle{ID: row.BattleID, TryIDs: append([]string(nil), row.BattleTryIDs...)}
+			c.soloBattles[row.BattleID] = SoloBattle{ID: row.BattleID, TryIDs: append([]string(nil), row.BattleTryIDs...), ClearRewardIDs: append([]string(nil), row.ClearRewardIDs...), DropRewardIDs: append([]string(nil), row.DropRewardIDs...)}
 		}
+	}
+	tries, err := readLocalized[soloBattleTryRow](c, "SoloBattleTry.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range tries {
+		c.soloBattleTries[row.BattleTryID] = SoloBattleTry{ID: row.BattleTryID, CompleteCount: row.CompleteCount, RewardIDs: append([]string(nil), row.RewardIDs...)}
+	}
+	soloRewards, err := readLocalized[soloBattleRewardRow](c, "SoloBattleReward.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range soloRewards {
+		c.soloBattleRewards[row.RewardID] = append(c.soloBattleRewards[row.RewardID], Reward{ID: row.RewardID, ItemID: row.ItemID, ExpansionID: row.ExpansionID, ItemType: row.ItemType, Amount: row.Amount, ProbabilityPerMil: row.ProbabilityPerMil})
+	}
+	messages, err := readLocalized[presentMessageRow](c, "PresentMessage.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range messages {
+		c.presentMessages[row.Route] = msidKey(row.MSID)
+	}
+	settings, err := readLocalized[presentBoxSettingRow](c, "PresentBoxSetting.json")
+	if err != nil {
+		return err
+	}
+	c.presentBox = PresentBoxSettings{MaxReceiveLimit: 100, MaxReceivePackLimit: 20, MaxPackOpenBatchSize: 10}
+	if len(settings) > 0 {
+		c.presentBox = PresentBoxSettings{MaxReceiveLimit: settings[0].MaxReceiveLimit, MaxReceivePackLimit: settings[0].MaxReceivePackLimit, MaxPackOpenBatchSize: settings[0].MaxPackOpenBatchSize}
 	}
 	for _, table := range []string{"ActivityMissions.json", "CardMissions.json"} {
 		rows, loadErr := readLocalized[missionRow](c, table)
@@ -1255,6 +1370,13 @@ func (c *Catalog) loadItemShop() error {
 	for _, row := range contents {
 		c.shopContents[row.ContentID] = ShopContent{ID: row.ContentID, ItemID: row.ItemID, ExpansionID: row.ExpansionID, ItemType: row.ItemType, Amount: row.Amount}
 	}
+	extras, err := readLocalized[shopExtraRow](c, "ItemShopExtra.json")
+	if err != nil {
+		return err
+	}
+	for _, row := range extras {
+		c.shopExtras[row.ExtraID] = ShopContent{ID: row.ExtraID, ItemID: row.ItemID, ExpansionID: row.ExpansionID, ItemType: row.ItemType, Amount: row.Amount}
+	}
 	limits, err := readLocalized[shopLimitRow](c, "ItemShopPeriodLimit.json")
 	if err != nil {
 		return err
@@ -1276,7 +1398,7 @@ func (c *Catalog) loadItemShop() error {
 				return fmt.Errorf("validate ItemShopProduct.json: content %q is unknown", contentID)
 			}
 		}
-		c.shopProducts[row.ProductID] = ShopProduct{ID: row.ProductID, ShopID: row.ShopID, PriceUnitID: row.PriceUnitID, ProductType: row.ProductType, Price: row.Price, MaxAmount: limitAmounts[row.LimitID], ContentIDs: append([]string(nil), row.ContentIDs...)}
+		c.shopProducts[row.ProductID] = ShopProduct{ID: row.ProductID, ShopID: row.ShopID, PriceUnitID: row.PriceUnitID, ProductType: row.ProductType, Price: row.Price, MaxAmount: limitAmounts[row.LimitID], ContentIDs: append([]string(nil), row.ContentIDs...), ExtraIDs: append([]string(nil), row.ExtraIDs...)}
 	}
 	return nil
 }

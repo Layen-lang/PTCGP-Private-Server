@@ -148,24 +148,11 @@ func (s startupSoloBattleServer) FinishStepupBattleV1(ctx context.Context, reque
 	if err != nil {
 		return nil, err
 	}
-	first, err := s.players.FinishSoloBattle(ctx, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()))
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	if int32(request.GetResultType()) == 1 {
-		if err := s.players.AddAction(ctx, current.ID, player.ActionPVEWon, request.GetBattleId(), 1, true); err != nil {
-			return nil, status.Error(codes.Internal, "cannot record solo battle win")
-		}
-	}
-	tries, err := saveSoloBattleTryProgresses(ctx, s.players, current.ID, request.GetBattleId(), request.GetBattleTryProgresses())
+	outcome, acquisition, err := finishSoloBattle(ctx, s.players, current.ID, request.GetBattleSessionToken(), int32(request.GetResultType()), request.GetBattleTryProgresses())
 	if err != nil {
 		return nil, err
 	}
-	profile, err := s.players.Profile(ctx, current.ID)
-	if err != nil {
-		return nil, status.Error(codes.Internal, "cannot load local profile")
-	}
-	return &api.SoloBattleFinishStepupBattleV1_Types_Response{IsFirstClear: first, BattleTries: protoSoloBattleTryResults(tries), ItemAcquisitionResult: emptyItemAcquisitionResult(profile)}, nil
+	return &api.SoloBattleFinishStepupBattleV1_Types_Response{IsFirstClear: outcome.FirstClear, BattleTries: protoSoloBattleTryResults(outcome.Tries), ItemAcquisitionResult: acquisition}, nil
 }
 
 func (s startupSoloBattleServer) GetStepupBattlesV1(ctx context.Context, request *api.SoloBattleGetStepupBattlesV1_Types_Request) (*api.SoloBattleGetStepupBattlesV1_Types_Response, error) {
@@ -286,11 +273,6 @@ func (startupShopServer) GetNewNotificationV1(context.Context, *api.ShopGetNewNo
 	return &api.ShopGetNewNotificationV1_Types_Response{}, nil
 }
 
-type startupPresentBoxServer struct {
-	api.UnimplementedPresentBoxServer
-	players *player.Manager
-}
-
 type startupTrophyServer struct {
 	api.UnimplementedTrophyServer
 	players *player.Manager
@@ -307,6 +289,5 @@ func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Ma
 	api.RegisterSoloBattleServer(server, startupSoloBattleServer{players: players})
 	api.RegisterActionServer(server, startupActionServer{players: players})
 	api.RegisterShopServer(server, startupShopServer{players: players})
-	api.RegisterPresentBoxServer(server, startupPresentBoxServer{players: players})
 	api.RegisterTrophyServer(server, startupTrophyServer{players: players})
 }

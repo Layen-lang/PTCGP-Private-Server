@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -106,7 +107,8 @@ func (s *Store) GiveCard(ctx context.Context, senderID, receiverID, cardID, expa
 	if _, err := tx.ExecContext(ctx, `UPDATE player_cards SET quantity=?,last_received_at=? WHERE player_id=? AND card_id=?`, remaining, now.Unix(), senderID, cardID); err != nil {
 		return GiveCardHistory{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO player_cards(player_id,card_id,quantity,first_received_at,last_received_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,card_id) DO UPDATE SET quantity=quantity+1,last_received_at=excluded.last_received_at`, receiverID, cardID, 1, now.Unix(), now.Unix()); err != nil {
+	// The shared card waits in the receiver's present box ("Share received").
+	if err := insertPresent(ctx, tx, receiverID, ShopInventoryChange{Kind: "card", ID: cardID, SubID: strconv.FormatInt(int64(language), 10), Amount: 1, Route: PresentRouteGiveCard, SenderID: senderID}, now.Unix()); err != nil {
 		return GiveCardHistory{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO give_card_histories(sender_player_id,receiver_player_id,card_id,expansion_id,language,sender_remaining_amount,given_at) VALUES(?,?,?,?,?,?,?)`, senderID, receiverID, cardID, expansionID, language, remaining, now.Unix()); err != nil {
@@ -167,9 +169,37 @@ func (s *Store) SendThankReward(ctx context.Context, senderID, targetID string, 
 	if sentToday >= dailyThankRewardLimit {
 		return fmt.Errorf("%w: daily thank reward limit reached", ErrRuleViolation)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO thank_rewards(sender_player_id,target_player_id,route_type,sent_at,sent_day) VALUES(?,?,?,?,?)`, senderID, targetID, routeType, now.Unix(), day)
-	return err
+	route, ok := thankPresentRoutes[routeType]
+	if !ok {
+		return fmt.Errorf("%w: unknown thank route %d", ErrRuleViolation, routeType)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO thank_rewards(sender_player_id,target_player_id,route_type,sent_at,sent_day) VALUES(?,?,?,?,?)`, senderID, targetID, routeType, now.Unix(), day); err != nil {
+		return err
+	}
+	// A thanks is a message-only present for its target.
+	if err := insertPresent(ctx, tx, targetID, ShopInventoryChange{Route: route, SenderID: senderID}, now.Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
+// PresentItem routes used by presents that players send to each other.
+const (
+	PresentRouteCollectionLike int32 = 30
+	PresentRouteFeedThank      int32 = 40
+	PresentRoutePvpThank       int32 = 50
+	PresentRouteTradeThank     int32 = 100
+	PresentRouteGiveCard       int32 = 130
+	PresentRouteGiveCardThank  int32 = 140
+)
+
+// thankPresentRoutes maps ThankReward RouteType to the PresentItem route.
+var thankPresentRoutes = map[int32]int32{1: PresentRoutePvpThank, 2: PresentRouteFeedThank, 3: PresentRouteTradeThank, 5: PresentRouteGiveCardThank}
 
 // Pokémon TCG Pocket changes its in-game day at 06:00 UTC, not midnight.
 func gameDay(value time.Time) int64 {

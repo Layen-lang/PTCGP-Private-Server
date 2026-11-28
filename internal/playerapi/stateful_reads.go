@@ -312,6 +312,7 @@ func registerStatefulReadServers(server grpc.ServiceRegistrar, players *player.M
 	api.RegisterPlayerProfileServer(server, startupPlayerProfileServer{players: players})
 	api.RegisterFriendServer(server, friendServer{players: players})
 	api.RegisterDeckServer(server, deckServer{players: players})
+	api.RegisterPresentBoxServer(server, startupPresentBoxServer{players: players, packs: packs, master: master})
 }
 
 func profileFor(ctx context.Context, players *player.Manager) (player.Profile, error) {

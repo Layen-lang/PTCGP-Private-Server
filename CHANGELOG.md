@@ -8,6 +8,14 @@ revision for that game version.
 
 ### Fixed
 
+- The present box works. Packs won in solo battles, missions and the shop,
+  shop bonuses, the tutorial gift, cards shared by friends, thanks and
+  showcase likes now arrive in the present box, with their sender and
+  message, and receiving a pack opens it. Buying or earning a pack no longer
+  fails, and goods bought in the shop no longer break the profile.
+- Solo battles grant their rewards: first-win rewards, random drops and
+  objective rewards from `SoloBattleReward.json`.
+
 - Pack Points now show their real balance on the pack selection screen and
   can be exchanged for cards (#11). The balance of every expansion is sent
   with the player's resources, a pack opening returns the new total, and an

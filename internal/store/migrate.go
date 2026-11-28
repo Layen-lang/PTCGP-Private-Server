@@ -614,6 +614,24 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, column := range []struct{ name, kind string }{
+		{"route", "INTEGER NOT NULL DEFAULT 0"}, {"sender_player_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureColumn(ctx, s.db, "player_presents", column.name, column.kind); err != nil {
+			return err
+		}
+	}
+	// Shop goods (ItemType 9) used to be stored as profile decorations, which
+	// made the profile unreadable. Move them to the peripheral goods items.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO player_items(player_id,item_kind,item_id,quantity,obtained_at)
+		SELECT player_id,'peripheral_goods',decoration_id,quantity,obtained_at FROM player_profile_decorations
+		WHERE decoration_id LIKE 'BOARD\_%' ESCAPE '\' OR decoration_id LIKE 'COIN\_%' ESCAPE '\' OR decoration_id LIKE 'DECKSHIELD\_%' ESCAPE '\' OR decoration_id LIKE 'PLAYMAT\_%' ESCAPE '\' OR decoration_id LIKE 'FILE\_%' ESCAPE '\'
+		ON CONFLICT(player_id,item_kind,item_id) DO NOTHING`); err != nil {
+		return fmt.Errorf("move shop goods out of profile decorations: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM player_profile_decorations WHERE decoration_id LIKE 'BOARD\_%' ESCAPE '\' OR decoration_id LIKE 'COIN\_%' ESCAPE '\' OR decoration_id LIKE 'DECKSHIELD\_%' ESCAPE '\' OR decoration_id LIKE 'PLAYMAT\_%' ESCAPE '\' OR decoration_id LIKE 'FILE\_%' ESCAPE '\'`); err != nil {
+		return fmt.Errorf("remove misfiled shop goods: %w", err)
+	}
 	if err := s.applyPackLabMigration(ctx); err != nil {
 		return err
 	}

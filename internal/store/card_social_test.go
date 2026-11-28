@@ -53,12 +53,23 @@ func TestGiveCardAppliesOfficialEligibilityAndDailyLimitsAtomically(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	if senderSnapshot.Cards[0].Quantity != 1 {
+		t.Fatalf("unexpected sender stock=%+v", senderSnapshot.Cards)
+	}
+	// The shared card waits in the receiver's present box until received.
+	pending, err := state.PendingPresents(ctx, receiver.ID, 0, PresentPageSize)
+	if err != nil || len(pending) != 1 || pending[0].Route != PresentRouteGiveCard || pending[0].SenderID != sender.ID || pending[0].Award.ID != "CARD_A" {
+		t.Fatalf("pending presents=%+v err=%v", pending, err)
+	}
+	if _, err := state.ReceivePresent(ctx, receiver.ID, pending[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	receiverSnapshot, err := state.Snapshot(ctx, receiver.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if senderSnapshot.Cards[0].Quantity != 1 || receiverSnapshot.Cards[0].Quantity != 1 {
-		t.Fatalf("unexpected transfer sender=%+v receiver=%+v", senderSnapshot.Cards, receiverSnapshot.Cards)
+	if len(receiverSnapshot.Cards) != 1 || receiverSnapshot.Cards[0].Quantity != 1 || len(receiverSnapshot.Cards[0].Languages) != 1 || receiverSnapshot.Cards[0].Languages[0].Language != 4 {
+		t.Fatalf("unexpected receiver stock=%+v", receiverSnapshot.Cards)
 	}
 	if _, err := state.GiveCard(ctx, sender.ID, receiver.ID, "CARD_A", "EXP_A", 4); !errors.Is(err, ErrRuleViolation) {
 		t.Fatalf("second daily gift must fail by rule, got %v", err)

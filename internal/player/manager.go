@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	mathrand "math/rand/v2"
 	"sort"
 	"strings"
 	"time"
@@ -134,6 +135,8 @@ type CatalogView struct {
 	Cosmetics  []catalog.Cosmetic
 	Messages   []catalog.ProfileMessage
 	Packs      []catalog.Pack
+	// PresentMessages maps a present route to its message key.
+	PresentMessages map[int32]string
 }
 
 type OwnedCard struct {
@@ -237,7 +240,7 @@ func New(state *store.Store, master *catalog.Catalog) *Manager {
 }
 
 func (m *Manager) Catalog() CatalogView {
-	return CatalogView{Cards: m.catalog.Cards(), Expansions: m.catalog.Expansions(), Items: m.catalog.Items(), Currencies: m.catalog.Currencies(), Levels: m.catalog.Levels(), Cosmetics: m.catalog.Cosmetics(), Messages: m.catalog.ProfileMessages(), Packs: m.catalog.Packs()}
+	return CatalogView{Cards: m.catalog.Cards(), Expansions: m.catalog.Expansions(), Items: m.catalog.Items(), Currencies: m.catalog.Currencies(), Levels: m.catalog.Levels(), Cosmetics: m.catalog.Cosmetics(), Messages: m.catalog.ProfileMessages(), Packs: m.catalog.Packs(), PresentMessages: m.presentMessages()}
 }
 func (m *Manager) HomeSettings() catalog.HomeSettings                  { return m.catalog.HomeSettings() }
 func (m *Manager) Players(ctx context.Context) ([]store.Player, error) { return m.state.Players(ctx) }
@@ -557,9 +560,14 @@ func (m *Manager) GrantTutorial(ctx context.Context, playerID string, input Tuto
 	if input.IncludeMasterReward {
 		if reward, ok := m.catalog.TutorialReward(input.TutorialID, input.Step); ok {
 			for _, item := range reward.Items {
-				change, err := m.missionRewardChange(item.ItemType, item.ItemID, item.ExpansionID, item.Amount)
+				change, err := m.rewardChange(item.ItemType, item.ItemID, item.Amount, PresentRouteTutorial)
 				if err != nil {
 					return TutorialGrantResult{}, err
+				}
+				// AcquireMethod 2 sends the reward to the present box
+				// ("Tutorial completion gift").
+				if reward.AcquireMethod == 2 {
+					change = asPresent(change, PresentRouteTutorial)
 				}
 				changes = append(changes, change)
 			}
@@ -638,7 +646,7 @@ func (m *Manager) MayLevelUp(ctx context.Context, playerID string) (LevelUpResul
 	changes := make([]store.ShopInventoryChange, 0)
 	for level := profile.Player.Level + 1; level <= target; level++ {
 		for _, reward := range m.catalog.LevelRewards(level) {
-			change, err := m.missionRewardChange(reward.ItemType, reward.ItemID, reward.ExpansionID, reward.Amount)
+			change, err := m.rewardChange(reward.ItemType, reward.ItemID, reward.Amount, PresentRouteOverflowMission)
 			if err != nil {
 				return LevelUpResult{}, err
 			}
@@ -916,8 +924,102 @@ func (m *Manager) StartSoloBattle(ctx context.Context, playerID, battleID string
 	return m.state.StartSoloBattle(ctx, playerID, battleID)
 }
 
-func (m *Manager) FinishSoloBattle(ctx context.Context, playerID, token string, result int32) (bool, error) {
-	return m.state.FinishSoloBattle(ctx, playerID, token, result)
+// SoloBattleOutcome is the result of finishing a solo battle.
+type SoloBattleOutcome struct {
+	BattleID         string
+	FirstClear       bool
+	Finished         bool // false when the session had already been closed
+	Rewards          []store.ShopInventoryChange
+	DroppedRewardIDs []string
+	Tries            []store.SoloBattleTryState
+}
+
+// FinishSoloBattle closes a battle session, saves the objective progress the
+// game sent and grants, from SoloBattleReward.json:
+//   - on a first win, every ClearRewardIDs reward of the battle;
+//   - on every win, each DropRewardIDs reward with its ProbabilityPerMil;
+//   - once per objective, the RewardIDs of a completed BattleTry.
+//
+// Packs go to the present box ("Solo battle reward"), the rest is applied.
+func (m *Manager) FinishSoloBattle(ctx context.Context, playerID, token string, result int32, progresses []store.SoloBattleTryState) (SoloBattleOutcome, error) {
+	battleID, first, finished, err := m.state.FinishSoloBattleRun(ctx, playerID, token, result)
+	if err != nil {
+		return SoloBattleOutcome{}, err
+	}
+	outcome := SoloBattleOutcome{BattleID: battleID, FirstClear: first, Finished: finished}
+	definition, err := m.catalog.SoloBattle(battleID)
+	if err != nil {
+		return SoloBattleOutcome{}, validation("%v", err)
+	}
+	if len(progresses) > 0 {
+		if _, err := m.SaveSoloBattleTries(ctx, playerID, battleID, progresses); err != nil {
+			return SoloBattleOutcome{}, err
+		}
+	}
+	tries, err := m.state.SoloBattleTries(ctx, playerID, battleID, definition.TryIDs)
+	if err != nil {
+		return SoloBattleOutcome{}, err
+	}
+	if finished {
+		var rewards []store.ShopInventoryChange
+		add := func(rewardID string, roll bool) (bool, error) {
+			granted := false
+			for _, row := range m.catalog.SoloBattleRewards(rewardID) {
+				if roll && row.ProbabilityPerMil < 1000 && (row.ProbabilityPerMil <= 0 || mathrand.IntN(1000) >= row.ProbabilityPerMil) {
+					continue
+				}
+				change, err := m.rewardChange(row.ItemType, row.ItemID, row.Amount, PresentRouteOverflowSoloBattle)
+				if err != nil {
+					return false, err
+				}
+				rewards = append(rewards, change)
+				granted = true
+			}
+			return granted, nil
+		}
+		if result == 1 {
+			if first {
+				for _, rewardID := range definition.ClearRewardIDs {
+					if _, err := add(rewardID, false); err != nil {
+						return SoloBattleOutcome{}, err
+					}
+				}
+			}
+			for _, rewardID := range definition.DropRewardIDs {
+				dropped, err := add(rewardID, true)
+				if err != nil {
+					return SoloBattleOutcome{}, err
+				}
+				if dropped {
+					outcome.DroppedRewardIDs = append(outcome.DroppedRewardIDs, rewardID)
+				}
+			}
+		}
+		tryRewards := map[string][]store.ShopInventoryChange{}
+		for _, state := range tries {
+			try, ok := m.catalog.SoloBattleTry(state.ID)
+			if !ok || state.RewardReceived || try.CompleteCount <= 0 || state.CurrentCount < try.CompleteCount {
+				continue
+			}
+			for _, rewardID := range try.RewardIDs {
+				for _, row := range m.catalog.SoloBattleRewards(rewardID) {
+					change, err := m.rewardChange(row.ItemType, row.ItemID, row.Amount, PresentRouteOverflowSoloBattle)
+					if err != nil {
+						return SoloBattleOutcome{}, err
+					}
+					tryRewards[state.ID] = append(tryRewards[state.ID], change)
+				}
+			}
+		}
+		if outcome.Rewards, err = m.state.CommitSoloBattleRewards(ctx, playerID, battleID, rewards, tryRewards); err != nil {
+			return SoloBattleOutcome{}, err
+		}
+		if tries, err = m.state.SoloBattleTries(ctx, playerID, battleID, definition.TryIDs); err != nil {
+			return SoloBattleOutcome{}, err
+		}
+	}
+	outcome.Tries = tries
+	return outcome, nil
 }
 
 func (m *Manager) SoloBattleClearStates(ctx context.Context, playerID string, battleIDs []string) (map[string]bool, error) {
@@ -978,30 +1080,23 @@ func (m *Manager) PurchaseShopProduct(ctx context.Context, playerID, shopID, pro
 		if err != nil || content.Amount <= 0 {
 			return ShopPurchaseResult{}, validation("invalid shop content %q", contentID)
 		}
-		reward := store.ShopInventoryChange{ID: content.ItemID, Amount: content.Amount}
-		switch content.ItemType {
-		case 0, 1:
-			reward.Kind = "card"
-		case 4:
-			reward.Kind, reward.SubID = "item", string(catalog.ItemPackCharger)
-		case 5:
-			reward.Kind, reward.SubID = "item", string(catalog.ItemChallengeCharger)
-		case 6, 9:
-			reward.Kind = "profile_decoration"
-		case 7:
-			reward.Kind = "currency"
-		case 15:
-			reward.Kind = "theme_deck_recipe"
-		case 22:
-			item, itemErr := m.catalog.Item(content.ItemID)
-			if itemErr != nil || item.Kind != catalog.ItemHiddenEvent {
-				return ShopPurchaseResult{}, validation("invalid hidden event item %q", content.ItemID)
-			}
-			reward.Kind, reward.SubID = "item", string(item.Kind)
-		default:
-			return ShopPurchaseResult{}, validation("unsupported shop content type %d", content.ItemType)
+		reward, err := m.rewardChange(content.ItemType, content.ItemID, content.Amount, PresentRouteShopPurchase)
+		if err != nil {
+			return ShopPurchaseResult{}, validation("shop content %q: %v", contentID, err)
 		}
 		rewards = append(rewards, reward)
+	}
+	// Bonus items of a product are sent to the present box ("A bonus for ...").
+	for _, extraID := range product.ExtraIDs {
+		extra, err := m.catalog.ShopExtra(extraID)
+		if err != nil || extra.Amount <= 0 {
+			return ShopPurchaseResult{}, validation("invalid shop bonus %q", extraID)
+		}
+		reward, err := m.rewardChange(extra.ItemType, extra.ItemID, extra.Amount, PresentRouteShopBonus)
+		if err != nil {
+			return ShopPurchaseResult{}, validation("shop bonus %q: %v", extraID, err)
+		}
+		rewards = append(rewards, asPresent(reward, PresentRouteShopBonus))
 	}
 	count, replay, err := m.state.CommitShopPurchase(ctx, playerID, store.ShopPurchase{ShopID: shopID, ProductID: productID, TransactionID: transactionID, Amount: amount, MaxTotal: product.MaxAmount, Price: price, Rewards: rewards})
 	return ShopPurchaseResult{Product: product, Rewards: rewards, Amount: amount, Count: count, Replay: replay}, err
@@ -1082,7 +1177,7 @@ func (m *Manager) ClaimMissions(ctx context.Context, playerID string, missionIDs
 			if err != nil {
 				return nil, nil, validation("%v", err)
 			}
-			change, err := m.missionRewardChange(reward.ItemType, reward.ItemID, reward.ExpansionID, reward.Amount)
+			change, err := m.rewardChange(reward.ItemType, reward.ItemID, reward.Amount, PresentRouteOverflowMission)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1114,55 +1209,13 @@ func (m *Manager) ClaimMissionGroupSteps(ctx context.Context, playerID string, s
 		if err != nil {
 			return nil, validation("%v", err)
 		}
-		change, err := m.missionRewardChange(step.ItemType, step.ItemID, "", step.Amount)
+		change, err := m.rewardChange(step.ItemType, step.ItemID, step.Amount, PresentRouteOverflowMission)
 		if err != nil {
 			return nil, err
 		}
 		claims = append(claims, store.MissionClaim{ID: step.ID, Rewards: []store.ShopInventoryChange{change}})
 	}
 	return m.state.ClaimMissionGroupSteps(ctx, playerID, claims)
-}
-
-func (m *Manager) missionRewardChange(itemType int, itemID, expansionID string, amount int64) (store.ShopInventoryChange, error) {
-	change := store.ShopInventoryChange{ID: itemID, Amount: amount}
-	switch itemType {
-	case 0, 1:
-		if _, err := m.catalog.Card(itemID); err != nil {
-			return store.ShopInventoryChange{}, validation("%v", err)
-		}
-		change.Kind = "card"
-	case 4, 5, 12, 14, 16, 17:
-		item, err := m.catalog.Item(itemID)
-		if err != nil {
-			return store.ShopInventoryChange{}, validation("%v", err)
-		}
-		change.Kind, change.SubID = "item", string(item.Kind)
-	case 6:
-		change.Kind = "profile_decoration"
-	case 7:
-		if itemID == "POKEGOLD_FREE" {
-			change.Kind = "poke_gold"
-		} else {
-			change.Kind = "currency"
-		}
-	case 8, 9:
-		item, err := m.catalog.Item(itemID)
-		if err != nil {
-			return store.ShopInventoryChange{}, validation("%v", err)
-		}
-		change.Kind, change.SubID = "item", string(item.Kind)
-	case 10:
-		if _, err := m.catalog.RentalDeck(itemID); err != nil {
-			return store.ShopInventoryChange{}, validation("%v", err)
-		}
-		change.Kind = "rental_deck"
-	case 13:
-		change.Kind = "theme_deck_recipe"
-	default:
-		return store.ShopInventoryChange{}, validation("unsupported mission reward type %d", itemType)
-	}
-	_ = expansionID
-	return change, nil
 }
 
 func (m *Manager) CompleteTrophies(ctx context.Context, playerID string, trophies []store.TrophyState) (int64, error) {
@@ -1313,9 +1366,8 @@ func (m *Manager) GiveCard(ctx context.Context, senderID, receiverID, cardID, ex
 	if err != nil {
 		return history, err
 	}
-	// The receiver is not part of this request: a drop reached by the gift is
-	// granted now and appears in their next resource sync.
-	_, _ = m.RecordCardAcquisitions(ctx, receiverID, map[string]int64{cardID: 1})
+	// The card waits in the receiver's present box; receiving it records the
+	// acquisition and its milestone drops.
 	return history, nil
 }
 
@@ -1511,6 +1563,16 @@ func (m *Manager) HasNewPresents(ctx context.Context, playerID string) (bool, er
 
 func (m *Manager) MarkPresentsViewed(ctx context.Context, playerID string) error {
 	return m.state.MarkPresentsViewed(ctx, playerID)
+}
+
+// PendingPresent loads one present that has not been received yet.
+func (m *Manager) PendingPresent(ctx context.Context, playerID, presentID string) (store.Present, error) {
+	return m.state.PendingPresent(ctx, playerID, presentID)
+}
+
+// PresentBoxSettings are the receive limits of the present box.
+func (m *Manager) PresentBoxSettings() catalog.PresentBoxSettings {
+	return m.catalog.PresentBoxSettings()
 }
 
 func (m *Manager) ReceivePresent(ctx context.Context, playerID, presentID string) (store.Present, error) {

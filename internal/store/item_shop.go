@@ -10,6 +10,13 @@ import (
 type ShopInventoryChange struct {
 	Kind, ID, SubID string
 	Amount          int64
+	// Route, when set, delivers the change to the present box instead of the
+	// inventory, with this PresentItem route (for example 70 for a mission
+	// reward that cannot be held, such as a pack). PresentID is optional and
+	// lets the caller report the present it created; SenderID names the
+	// player a social present comes from.
+	Route               int32
+	PresentID, SenderID string
 }
 
 type ShopPurchase struct {
@@ -82,6 +89,9 @@ func shopPurchaseCountTx(ctx context.Context, tx *sql.Tx, playerID, shopID, prod
 }
 
 func changeShopInventory(ctx context.Context, tx *sql.Tx, playerID string, change ShopInventoryChange, direction, now int64) error {
+	if change.Route != 0 && direction > 0 {
+		return insertPresent(ctx, tx, playerID, change, now)
+	}
 	if change.Amount <= 0 || change.Kind == "" {
 		return nil
 	}
@@ -132,6 +142,19 @@ func changeShopInventory(ctx context.Context, tx *sql.Tx, playerID string, chang
 	case "theme_deck_recipe":
 		_, err := tx.ExecContext(ctx, `INSERT INTO player_theme_deck_recipes(player_id,theme_deck_recipe_id,obtained_at) VALUES(?,?,?) ON CONFLICT(player_id,theme_deck_recipe_id) DO NOTHING`, playerID, change.ID, now)
 		return err
+	case "card_skin":
+		// ID is the card, SubID the Flair.
+		_, err := tx.ExecContext(ctx, `INSERT INTO player_card_skins(player_id,card_id,skin_id,quantity) VALUES(?,?,?,?) ON CONFLICT(player_id,card_id,skin_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, change.ID, change.SubID, change.Amount)
+		return err
+	case "card_frame":
+		_, err := tx.ExecContext(ctx, `INSERT INTO player_card_frames(player_id,card_id,frame_id,quantity) VALUES(?,?,?,?) ON CONFLICT(player_id,card_id,frame_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, change.ID, change.SubID, change.Amount)
+		return err
+	case "exp":
+		_, err := tx.ExecContext(ctx, `UPDATE players SET experience=experience+? WHERE player_id=?`, change.Amount, playerID)
+		return err
+	case "pack":
+		// Packs cannot be held: they only exist as presents, opened on receipt.
+		return fmt.Errorf("%w: a pack reward must be delivered as a present", ErrRuleViolation)
 	default:
 		return fmt.Errorf("%w: unsupported shop reward", ErrRuleViolation)
 	}

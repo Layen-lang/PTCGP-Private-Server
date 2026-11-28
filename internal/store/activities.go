@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -33,6 +34,81 @@ func (s *Store) StartSoloBattle(ctx context.Context, playerID, battleID string) 
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO solo_battle_runs(run_id,player_id,battle_id,started_at) VALUES(?,?,?,?)`, token, playerID, battleID, s.now().UTC().Unix())
 	return token, err
+}
+
+// FinishSoloBattleRun closes a battle session. finished is true only for the
+// call that closed it, so a retried request grants no reward twice.
+func (s *Store) FinishSoloBattleRun(ctx context.Context, playerID, token string, result int32) (battleID string, firstClear, finished bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, false, err
+	}
+	defer tx.Rollback()
+	var closed sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT battle_id,finished_at FROM solo_battle_runs WHERE run_id=? AND player_id=?`, token, playerID).Scan(&battleID, &closed); errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, fmt.Errorf("%w: battle session", ErrNotFound)
+	} else if err != nil {
+		return "", false, false, err
+	}
+	if closed.Valid {
+		return battleID, false, false, nil
+	}
+	var previous int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM solo_battle_runs WHERE player_id=? AND battle_id=? AND result=1 AND finished_at IS NOT NULL`, playerID, battleID).Scan(&previous); err != nil {
+		return "", false, false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE solo_battle_runs SET finished_at=?,result=?,rewarded=1 WHERE run_id=? AND finished_at IS NULL`, s.now().UTC().Unix(), result, token); err != nil {
+		return "", false, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, false, err
+	}
+	return battleID, result == 1 && previous == 0, true, nil
+}
+
+// CommitSoloBattleRewards grants the rewards of a finished battle and, for
+// each objective in tryRewards, its rewards once: an objective whose reward
+// was already received is skipped. It returns what was actually granted.
+func (s *Store) CommitSoloBattleRewards(ctx context.Context, playerID, battleID string, rewards []ShopInventoryChange, tryRewards map[string][]ShopInventoryChange) ([]ShopInventoryChange, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := s.now().UTC().Unix()
+	applied := make([]ShopInventoryChange, 0, len(rewards))
+	for _, reward := range rewards {
+		if err := changeShopInventory(ctx, tx, playerID, reward, 1, now); err != nil {
+			return nil, err
+		}
+		applied = append(applied, reward)
+	}
+	tryIDs := make([]string, 0, len(tryRewards))
+	for tryID := range tryRewards {
+		tryIDs = append(tryIDs, tryID)
+	}
+	sort.Strings(tryIDs)
+	for _, tryID := range tryIDs {
+		result, err := tx.ExecContext(ctx, `UPDATE solo_battle_try_progress SET reward_received=1,updated_at=? WHERE player_id=? AND battle_id=? AND battle_try_id=? AND reward_received=0`, now, playerID, battleID, tryID)
+		if err != nil {
+			return nil, err
+		}
+		if changed, _ := result.RowsAffected(); changed != 1 {
+			continue
+		}
+		for _, reward := range tryRewards[tryID] {
+			if err := changeShopInventory(ctx, tx, playerID, reward, 1, now); err != nil {
+				return nil, err
+			}
+			applied = append(applied, reward)
+		}
+	}
+	if len(applied) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE players SET state_version=state_version+1,updated_at=? WHERE player_id=?`, now, playerID); err != nil {
+			return nil, err
+		}
+	}
+	return applied, tx.Commit()
 }
 
 func (s *Store) FinishSoloBattle(ctx context.Context, playerID, token string, result int32) (bool, error) {

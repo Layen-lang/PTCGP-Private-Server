@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -17,8 +18,10 @@ type PresentAward struct {
 
 type Present struct {
 	ID         string
-	Payload    []byte
+	Payload    []byte // a full PresentItem; empty when built from the award
 	Award      PresentAward
+	Route      int32
+	SenderID   string
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	ViewedAt   time.Time
@@ -45,6 +48,57 @@ func (s *Store) QueuePresent(ctx context.Context, playerID string, payload []byt
 	return Present{ID: id, Payload: payload, Award: award, CreatedAt: now, ExpiresAt: expiresAt.UTC()}, nil
 }
 
+// insertPresent queues a present inside a reward transaction. The payload is
+// left empty: the API builds the PresentItem from the award, route and sender.
+func insertPresent(ctx context.Context, tx *sql.Tx, playerID string, change ShopInventoryChange, now int64) error {
+	if change.Amount < 0 {
+		return fmt.Errorf("%w: invalid present amount", ErrRuleViolation)
+	}
+	id := change.PresentID
+	if id == "" {
+		var err error
+		if id, err = randomUUID(); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO player_presents(player_id,present_id,payload,award_kind,award_id,award_sub_id,award_amount,created_at,route,sender_player_id) VALUES(?,?,?,?,?,?,?,?,?,?)`, playerID, id, []byte{}, change.Kind, change.ID, change.SubID, change.Amount, now, change.Route, change.SenderID)
+	if err != nil {
+		return fmt.Errorf("queue present: %w", err)
+	}
+	return nil
+}
+
+// QueuePresents delivers changes to the present box of one player.
+func (s *Store) QueuePresents(ctx context.Context, playerID string, changes []ShopInventoryChange) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.now().UTC().Unix()
+	for _, change := range changes {
+		if change.Route == 0 {
+			return fmt.Errorf("%w: present route is required", ErrRuleViolation)
+		}
+		if err := insertPresent(ctx, tx, playerID, change, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PendingPresent loads one present that has not been received yet.
+func (s *Store) PendingPresent(ctx context.Context, playerID, presentID string) (Present, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+presentColumns+` FROM player_presents WHERE player_id=? AND present_id=? AND received_at IS NULL`, playerID, presentID)
+	value, err := scanPresent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Present{}, ErrNotFound
+	}
+	return value, err
+}
+
+const presentColumns = `present_id,payload,award_kind,award_id,award_sub_id,award_amount,created_at,expires_at,viewed_at,received_at,route,sender_player_id`
+
 func (s *Store) PendingPresents(ctx context.Context, playerID string, offset, limit int) ([]Present, error) {
 	return s.presents(ctx, playerID, false, offset, limit)
 }
@@ -64,7 +118,7 @@ func (s *Store) presents(ctx context.Context, playerID string, histories bool, o
 	if histories {
 		operator, order = "IS NOT NULL", "received_at DESC"
 	}
-	query := `SELECT present_id,payload,award_kind,award_id,award_sub_id,award_amount,created_at,expires_at,viewed_at,received_at FROM player_presents WHERE player_id=? AND received_at ` + operator + ` ORDER BY ` + order + `,present_id LIMIT ? OFFSET ?`
+	query := `SELECT ` + presentColumns + ` FROM player_presents WHERE player_id=? AND received_at ` + operator + ` ORDER BY ` + order + `,present_id LIMIT ? OFFSET ?`
 	rows, err := s.db.QueryContext(ctx, query, playerID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -98,7 +152,7 @@ func (s *Store) ReceivePresent(ctx context.Context, playerID, presentID string) 
 		return Present{}, err
 	}
 	defer tx.Rollback()
-	row := tx.QueryRowContext(ctx, `SELECT present_id,payload,award_kind,award_id,award_sub_id,award_amount,created_at,expires_at,viewed_at,received_at FROM player_presents WHERE player_id=? AND present_id=?`, playerID, presentID)
+	row := tx.QueryRowContext(ctx, `SELECT `+presentColumns+` FROM player_presents WHERE player_id=? AND present_id=?`, playerID, presentID)
 	value, err := scanPresent(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Present{}, ErrNotFound
@@ -135,31 +189,27 @@ func (s *Store) ReceivePresent(ctx context.Context, playerID, presentID string) 
 
 func addPresentAward(ctx context.Context, tx *sql.Tx, playerID string, award PresentAward, now time.Time) error {
 	if award.Amount == 0 || award.Kind == "" {
+		// Thanks and likes are message-only presents.
 		return nil
 	}
-	var err error
 	switch award.Kind {
+	case "pack":
+		// The caller opens the pack (CommitPackOpening) before receiving it.
+		return nil
 	case "card":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_cards(player_id,card_id,quantity,first_received_at,last_received_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,card_id) DO UPDATE SET quantity=quantity+excluded.quantity,last_received_at=excluded.last_received_at`, playerID, award.ID, award.Amount, now.Unix(), now.Unix())
-		if err == nil {
-			err = addCardInAccountLanguage(ctx, tx, playerID, award.ID, award.Amount)
+		// A shared card keeps the language its sender gave (SubID).
+		language, err := strconv.ParseInt(award.SubID, 10, 32)
+		if err != nil || language < 1 || language > 12 {
+			return changeShopInventory(ctx, tx, playerID, ShopInventoryChange{Kind: "card", ID: award.ID, Amount: award.Amount}, 1, now.Unix())
 		}
-	case "currency":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_currencies(player_id,currency_id,quantity) VALUES(?,?,?) ON CONFLICT(player_id,currency_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.ID, award.Amount)
-	case "item":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_items(player_id,item_kind,item_id,quantity,obtained_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,item_kind,item_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.SubID, award.ID, award.Amount, now.Unix())
-	case "profile_decoration":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_profile_decorations(player_id,decoration_id,quantity,obtained_at) VALUES(?,?,?,?) ON CONFLICT(player_id,decoration_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.ID, award.Amount, now.Unix())
-	case "card_skin":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_card_skins(player_id,card_id,skin_id,quantity) VALUES(?,?,?,?) ON CONFLICT(player_id,card_id,skin_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.ID, award.SubID, award.Amount)
-	case "card_frame":
-		_, err = tx.ExecContext(ctx, `INSERT INTO player_card_frames(player_id,card_id,frame_id,quantity) VALUES(?,?,?,?) ON CONFLICT(player_id,card_id,frame_id) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.ID, award.SubID, award.Amount)
-	case "poke_gold":
-		_, err = tx.ExecContext(ctx, `UPDATE player_pack_state SET poke_gold=poke_gold+? WHERE player_id=?`, award.Amount, playerID)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO player_cards(player_id,card_id,quantity,first_received_at,last_received_at) VALUES(?,?,?,?,?) ON CONFLICT(player_id,card_id) DO UPDATE SET quantity=quantity+excluded.quantity,last_received_at=excluded.last_received_at`, playerID, award.ID, award.Amount, now.Unix(), now.Unix()); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO player_card_languages(player_id,card_id,language,quantity) VALUES(?,?,?,?) ON CONFLICT(player_id,card_id,language) DO UPDATE SET quantity=quantity+excluded.quantity`, playerID, award.ID, language, award.Amount)
+		return err
 	default:
-		return fmt.Errorf("%w: unsupported present award", ErrRuleViolation)
+		return changeShopInventory(ctx, tx, playerID, ShopInventoryChange{Kind: award.Kind, ID: award.ID, SubID: award.SubID, Amount: award.Amount}, 1, now.Unix())
 	}
-	return err
 }
 
 type presentScanner interface {
@@ -170,7 +220,7 @@ func scanPresent(scanner presentScanner) (Present, error) {
 	var value Present
 	var created int64
 	var expires, viewed, received sql.NullInt64
-	err := scanner.Scan(&value.ID, &value.Payload, &value.Award.Kind, &value.Award.ID, &value.Award.SubID, &value.Award.Amount, &created, &expires, &viewed, &received)
+	err := scanner.Scan(&value.ID, &value.Payload, &value.Award.Kind, &value.Award.ID, &value.Award.SubID, &value.Award.Amount, &created, &expires, &viewed, &received, &value.Route, &value.SenderID)
 	if err != nil {
 		return Present{}, err
 	}
