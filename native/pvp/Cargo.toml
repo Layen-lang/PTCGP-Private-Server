@@ -1,0 +1,24 @@
+[package]
+name = "ptcgp-pvp"
+version = "0.0.0"
+edition = "2021"
+
+# Android ARM64 library loaded by the game in local mode. It hosts the game's
+# own battle engine for local PvP and talks to the local server over the ADB
+# reverse tunnel. It is built without the NDK: see native/build.ps1.
+[lib]
+name = "ptcgp_pvp"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"
