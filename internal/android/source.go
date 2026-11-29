@@ -122,6 +122,13 @@ func Inspect(ctx context.Context, runner Runner, cfg configuration.Config) (Sour
 		}
 	}
 	fields := strings.Fields(hash)
+	if len(fields) > 0 && fields[0] != cfg.Patch.SourceSHA256 && fields[0] != cfg.Patch.TargetSHA256 {
+		// In local mode the PvP engine host stands in front of the patched
+		// library, which keeps the name battle.LoaderDependency next to it.
+		if real, err := call("sha256sum " + ShellQuote(path.Join(path.Dir(s.Library), "libptcgp_yaha.so"))); err == nil {
+			fields = strings.Fields(real)
+		}
+	}
 	if len(fields) == 0 || (fields[0] != cfg.Patch.SourceSHA256 && fields[0] != cfg.Patch.TargetSHA256) {
 		return s, fmt.Errorf("game build does not match the validated compatibility profile")
 	}

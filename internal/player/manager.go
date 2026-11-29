@@ -28,6 +28,8 @@ var ErrValidation = errors.New("invalid player change")
 const (
 	ActionGetCards                 int32 = 1
 	ActionLogin                    int32 = 2
+	ActionPVPTry                   int32 = 3
+	ActionPVPWon                   int32 = 4
 	ActionPVETry                   int32 = 5
 	ActionPVEWon                   int32 = 6
 	ActionPackOpened               int32 = 7
@@ -47,6 +49,8 @@ const (
 	ActionCardGetExpansionTotal    int32 = 38
 	ActionCardGetExpansionDexTotal int32 = 39
 	ActionBoardCreated             int32 = 55
+	ActionPVPRankTry               int32 = 46
+	ActionPVPRankWon               int32 = 47
 	ActionGiveCardTotal            int32 = 57
 )
 
@@ -244,7 +248,10 @@ func New(state *store.Store, master *catalog.Catalog) *Manager {
 func (m *Manager) Catalog() CatalogView {
 	return CatalogView{Cards: m.catalog.Cards(), Expansions: m.catalog.Expansions(), Items: m.catalog.Items(), Currencies: m.catalog.Currencies(), Levels: m.catalog.Levels(), Cosmetics: m.catalog.Cosmetics(), Messages: m.catalog.ProfileMessages(), Packs: m.catalog.Packs(), PresentMessages: m.presentMessages()}
 }
-func (m *Manager) HomeSettings() catalog.HomeSettings                  { return m.catalog.HomeSettings() }
+func (m *Manager) HomeSettings() catalog.HomeSettings { return m.catalog.HomeSettings() }
+
+// PvpData is the master data used by local PvP.
+func (m *Manager) PvpData() (*catalog.PvpData, error)                  { return m.catalog.Pvp() }
 func (m *Manager) Players(ctx context.Context) ([]store.Player, error) { return m.state.Players(ctx) }
 
 // PlayerIconIDs returns the equipped profile icon of every player.

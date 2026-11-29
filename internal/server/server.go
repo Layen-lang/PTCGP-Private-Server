@@ -16,6 +16,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/admin"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/assets"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/contracts"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
@@ -84,8 +85,15 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Local PvP: the battle stream is served next to the Player API, since
+	// StartBattle points clients at the Player API host.
+	battleServer := battle.Default().NewGRPCServer()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
+			if r.URL.Path == battle.ConnectMethod {
+				battleServer.ServeHTTP(w, r)
+				return
+			}
 			grpcServer.ServeHTTP(w, r)
 			return
 		}
@@ -125,7 +133,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	// gRPC runs inside the HTTP handler: its graceful stop ends once the
 	// HTTP servers below have closed the streams it waits for.
 	grpcStopped := make(chan struct{})
-	go func() { grpcServer.GracefulStop(); close(grpcStopped) }()
+	go func() { grpcServer.GracefulStop(); battleServer.Stop(); close(grpcStopped) }()
 	shutdownErr := shutdownServers(shutdownGrace, httpServer, adminServer)
 	select {
 	case <-grpcStopped:

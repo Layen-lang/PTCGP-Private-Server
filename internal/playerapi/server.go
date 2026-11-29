@@ -80,6 +80,7 @@ func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catal
 	registerStatefulReadServers(server, players, packs, master)
 	registerSupplementalServers(server, players, packs)
 	registerSimpleServers(server, players)
+	registerPvpServers(server, newPvpService(players, profile))
 	return server, nil
 }
 

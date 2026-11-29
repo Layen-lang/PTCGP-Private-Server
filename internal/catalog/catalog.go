@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -301,6 +302,9 @@ type TutorialCompletion struct {
 // Catalog is an immutable in-memory index. JSON structures stay private to the
 // implementation and never leak to the administration or gRPC adapters.
 type Catalog struct {
+	pvpOnce                  sync.Once
+	pvp                      *PvpData
+	pvpErr                   error
 	root, locale, fallback   string
 	cards                    map[string]Card
 	expansions               map[string]Expansion

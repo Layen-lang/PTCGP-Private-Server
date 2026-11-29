@@ -6,7 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
+	pvppb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/pvp"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -15,11 +18,12 @@ import (
 // privateMatchRuleLifetime bounds how long a room password keeps its rule.
 const privateMatchRuleLifetime = time.Hour
 
-// pvpCasualServer serves the private-room rules shared between local players.
-// Matching itself stays on the descriptor compatibility path.
+// pvpCasualServer serves random and private versus matches between local
+// players, and the private-room rules they share.
 type pvpCasualServer struct {
 	api.UnimplementedPvpCasualServer
 	rules *privateMatchRules
+	pvp   *pvpService
 }
 
 type privateMatchRule struct {
@@ -118,4 +122,96 @@ func (pvpCasualServer) ListPrivateMatchBattleRecordsV1(ctx context.Context, _ *a
 		return nil, err
 	}
 	return &api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Response{}, nil
+}
+
+func (s pvpCasualServer) RequestPublicMatchingV2(ctx context.Context, request *api.PvpCasualRequestPublicMatchingV2_Types_Request) (*api.PvpCasualRequestPublicMatchingV2_Types_Response, error) {
+	participant, err := s.pvp.participant(ctx, request.GetDeck())
+	if err != nil {
+		return nil, err
+	}
+	participant.Stance = int32(request.GetMatchingStance())
+	s.pvp.hub.RequestMatching(participant, battle.ModeCasualRandom, "")
+	return &api.PvpCasualRequestPublicMatchingV2_Types_Response{PollingIntervalMs: s.pvp.pollMillis()}, nil
+}
+
+func (s pvpCasualServer) RequestPrivateMatchingV2(ctx context.Context, request *api.PvpCasualRequestPrivateMatchingV2_Types_Request) (*api.PvpCasualRequestPrivateMatchingV2_Types_Response, error) {
+	password, err := privateMatchPassword(request.GetPassword())
+	if err != nil {
+		return nil, err
+	}
+	participant, err := s.pvp.participant(ctx, request.GetDeck())
+	if err != nil {
+		return nil, err
+	}
+	s.pvp.hub.RequestMatching(participant, battle.ModeCasualPrivate, password)
+	return &api.PvpCasualRequestPrivateMatchingV2_Types_Response{PollingIntervalMs: s.pvp.pollMillis()}, nil
+}
+
+func (s pvpCasualServer) DeleteMatchingV2(ctx context.Context, _ *api.PvpCasualDeleteMatchingV2_Types_Request) (*api.PvpCasualDeleteMatchingV2_Types_Response, error) {
+	current, err := currentPlayer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.pvp.hub.CancelMatching(current.ID)
+	return &api.PvpCasualDeleteMatchingV2_Types_Response{}, nil
+}
+
+func (s pvpCasualServer) GetMatchingResultV2(ctx context.Context, _ *api.PvpCasualGetMatchingResultV2_Types_Request) (*api.PvpCasualGetMatchingResultV2_Types_Response, error) {
+	current, err := currentPlayer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &api.PvpCasualGetMatchingResultV2_Types_Response{Status: matchingStatus(s.pvp.hub.MatchingStatus(current.ID))}, nil
+}
+
+func (s pvpCasualServer) StartBattleV2(ctx context.Context, _ *api.PvpCasualStartBattleV2_Types_Request) (*api.PvpCasualStartBattleV2_Types_Response, error) {
+	info, err := s.pvp.start(ctx)
+	if err != nil {
+		return nil, err
+	}
+	used, err := s.pvp.useRentalDeck(ctx, info.Self)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.pvp.players.AddAction(ctx, info.Self.PlayerID, player.ActionPVPTry, "", 1, true); err != nil {
+		return nil, status.Error(codes.Internal, "cannot record PvP action")
+	}
+	return &api.PvpCasualStartBattleV2_Types_Response{
+		AuthInfo:            &api.PvpCasualBattleServerAuthInfo{Host: s.pvp.host, Port: battleServerPort, AuthToken: info.AuthToken},
+		Match:               &api.PvpCasualEstablishedMatch{BattleId: info.BattleID, Self: casualMatchedPlayer(info.Self), Opponent: casualMatchedPlayer(info.Opponent)},
+		RentalDeckUsedCount: used,
+	}, nil
+}
+
+func (s pvpCasualServer) FinishBattleV1(ctx context.Context, request *api.PvpCasualFinishBattleV1_Types_Request) (*api.PvpCasualFinishBattleV1_Types_Response, error) {
+	info, err := s.pvp.finish(ctx, request.GetFinishBattleToken(), request.GetLoseDeclaration(), battle.ResultDraw)
+	if err != nil {
+		return nil, err
+	}
+	casualType := int32(1)
+	if info.Mode == battle.ModeCasualPrivate {
+		casualType = 2
+	}
+	acquisition, err := s.pvp.reward(ctx, info, casualType)
+	if err != nil {
+		return nil, err
+	}
+	return &api.PvpCasualFinishBattleV1_Types_Response{
+		ItemAcquisitionResult: acquisition,
+		Result:                pvppb.PvPResult(info.Result),
+		OpponentDeck:          s.pvp.opponentDeck(ctx, info.Opponent),
+		OpponentRentalDeckId:  info.Opponent.Deck.RentalDeckID,
+	}, nil
+}
+
+func casualMatchedPlayer(value battle.Player) *api.PvpCasualMatchedPlayer {
+	return &api.PvpCasualMatchedPlayer{
+		PlayerId:       value.PlayerID,
+		Nickname:       value.Nickname,
+		IconId:         value.IconID,
+		PlayerLevel:    value.Level,
+		EmblemIds:      value.EmblemIDs,
+		MatchingStance: api.MatchingStance(value.Stance),
+		MessageId:      value.MessageID,
+	}
 }

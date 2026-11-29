@@ -315,13 +315,14 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 	}
 	local := filepath.Join(work, m.Library)
 	// Hash on the device: the library is only copied to Windows when it must
-	// be verified or patched there.
-	hash, err := r.remoteHash(ctx, serial, library)
+	// be verified or patched there. With the PvP engine host installed, the
+	// real library is its renamed dependency.
+	actual, hash, loaderInstalled, err := r.effectiveLibrary(ctx, serial, library, m.SourceSHA256, m.TargetSHA256)
 	if err != nil {
 		return err
 	}
 	if action == "verify" || (action == "apply" && hash == m.SourceSHA256) {
-		if _, err := r.adb(ctx, serial, "pull", library, local); err != nil {
+		if _, err := r.adb(ctx, serial, "pull", actual, local); err != nil {
 			return err
 		}
 		pulled, err := fileSHA256(local)
@@ -369,6 +370,11 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 				return err
 			}
 		}
+		if loaderInstalled {
+			if err := r.removePvpLoader(ctx, serial, library); err != nil {
+				return err
+			}
+		}
 		r.step("rollback", "Restoring official routing and certificates")
 		for _, target := range []string{"/system/etc/hosts"} {
 			if _, err := r.shell(ctx, serial, unmountIfMounted(target)); err != nil {
@@ -388,6 +394,9 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 			}
 		}
 		if err := r.removeFallbackTunnel(ctx, serial); err != nil {
+			return err
+		}
+		if err := r.removePvpTunnel(ctx, serial, reverses); err != nil {
 			return err
 		}
 		if err := os.Remove(r.installedPatch()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -451,6 +460,9 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 			return err
 		}
 	}
+	if err := r.installPvpLoader(ctx, serial, library, m.TargetSHA256); err != nil {
+		return err
+	}
 	r.step("local", "Installing the local certificate")
 	if err := r.unmountAndroidCAStores(ctx, serial); err != nil {
 		return err
@@ -466,6 +478,9 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 		return err
 	}
 	if err := r.configureTunnel(ctx, serial, port, details); err != nil {
+		return err
+	}
+	if err := r.configurePvpTunnel(ctx, serial); err != nil {
 		return err
 	}
 	hosts, err := r.adb(ctx, serial, "shell", "cat", "/system/etc/hosts")

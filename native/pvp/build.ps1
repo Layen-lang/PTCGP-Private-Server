@@ -1,5 +1,6 @@
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot '../target/pvp'))
-# Builds the Android ARM64 PvP engine library without the Android NDK.
+param([string]$OutputDirectory = (Join-Path $PSScriptRoot '../../internal/battle/loader'))
+# Builds the Android ARM64 PvP engine library without the Android NDK and
+# places it where the server embeds it (internal/battle/loader).
 # The library has no libc import library to link against, so empty stub
 # shared objects provide its DT_NEEDED entries; bionic resolves the symbols
 # on the device. It runs inside the game process, translated like the game's

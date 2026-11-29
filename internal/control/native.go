@@ -180,7 +180,7 @@ func (r *NativeRunner) fullStatus(ctx context.Context, serial string) (Status, e
 	manifest, err := r.manifest(false)
 	if err == nil && a.Root {
 		if library, err := r.libraryPath(ctx, serial, manifest.Library); err == nil {
-			hash, err := r.remoteHash(ctx, serial, library)
+			_, hash, loader, err := r.effectiveLibrary(ctx, serial, library, manifest.SourceSHA256, manifest.TargetSHA256)
 			if err != nil {
 				a.Native = "introuvable"
 			} else {
@@ -189,6 +189,9 @@ func (r *NativeRunner) fullStatus(ctx context.Context, serial string) (Status, e
 					a.Native = "officiel"
 				case manifest.TargetSHA256:
 					a.Native = "patche local"
+					if loader {
+						a.Native = "patche local + PvP"
+					}
 				default:
 					a.Native = "inconnu (" + hash + ")"
 				}
@@ -535,7 +538,11 @@ func (r *NativeRunner) localStillApplied(ctx context.Context, serial string) boo
 	if err != nil {
 		return false
 	}
-	if hash, err := r.remoteHash(ctx, serial, library); err != nil || hash != manifest.TargetSHA256 {
+	if _, hash, _, err := r.effectiveLibrary(ctx, serial, library, manifest.SourceSHA256, manifest.TargetSHA256); err != nil || hash != manifest.TargetSHA256 {
+		return false
+	}
+	// A missing or older PvP engine host needs the full local setup.
+	if !r.loaderCurrent(ctx, serial, library) {
 		return false
 	}
 	name, err := localtls.AndroidSystemName(r.cfg.Runtime.CertificateAuthority)
@@ -551,7 +558,10 @@ func (r *NativeRunner) restoreTunnel(ctx context.Context, serial string) error {
 	if err != nil {
 		return err
 	}
-	return r.configureTunnel(ctx, serial, port, details)
+	if err := r.configureTunnel(ctx, serial, port, details); err != nil {
+		return err
+	}
+	return r.configurePvpTunnel(ctx, serial)
 }
 
 // stopUntouched stops a device that carries no local Android changes without
