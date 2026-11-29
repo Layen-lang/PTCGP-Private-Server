@@ -6,6 +6,8 @@ revision for that game version.
 
 ## Unreleased
 
+## [1.8.1.4] - 2026-11-29
+
 ### Added
 
 - The Premium Pass. A button in the Profile tab gives or removes it, and
@@ -39,7 +41,6 @@ revision for that game version.
   Opening a pack no longer loses the recharge progress toward the next point.
 - Solo battles grant their rewards: first-win rewards, random drops and
   objective rewards from `SoloBattleReward.json`.
-
 - Pack Points now show their real balance on the pack selection screen and
   can be exchanged for cards (#11). The balance of every expansion is sent
   with the player's resources, a pack opening returns the new total, and an
@@ -72,6 +73,11 @@ revision for that game version.
 - Action sync after a battle answers in a few tens of milliseconds instead of
   several seconds. These slow syncs blocked every other request, and the
   game could crash when going through the result screens quickly (#12).
+
+### Changed
+
+- A tag pushed again no longer rebuilds a release that is already published;
+  its date, files and download counts stay unchanged.
 
 ## [1.8.1.3] - 2026-11-15
 
