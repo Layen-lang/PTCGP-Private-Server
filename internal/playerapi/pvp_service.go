@@ -34,7 +34,8 @@ type pvpService struct {
 }
 
 func newPvpService(players *player.Manager, profile protocol.Profile) *pvpService {
-	service := &pvpService{players: players, hub: battle.Default(), host: profile.PlayerAPIHost, now: time.Now}
+	// The client connects to Host + ":" + Port with gRPC, which needs the scheme.
+	service := &pvpService{players: players, hub: battle.Default(), host: "https://" + profile.PlayerAPIHost, now: time.Now}
 	service.hub.Configure(func(options *battle.Options) {
 		if options.PickBot == nil {
 			options.PickBot = service.pickBot

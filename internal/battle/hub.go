@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -202,6 +203,8 @@ type Hub struct {
 	engines   map[string]*engineConn
 	listeners map[string]*engineListener
 	history   []HistoryEntry
+	// settingsPath is where SaveSettings persists the panel's choices.
+	settingsPath string
 }
 
 var (
@@ -308,6 +311,16 @@ func (h *Hub) pairLocked(request *ticket) {
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].created.Before(candidates[j].created) })
 	first := candidates[0]
+	// A practice opponent copies its opponent's deck and profile look: the
+	// client fails to load a battle whose players have no icon.
+	mirror := func(practice, model *Player) {
+		if !strings.HasPrefix(practice.PlayerID, SparringPrefix) {
+			return
+		}
+		practice.Deck, practice.IconID, practice.MessageID, practice.EmblemIDs, practice.Level = model.Deck, model.IconID, model.MessageID, model.EmblemIDs, model.Level
+	}
+	mirror(&first.player, &request.player)
+	mirror(&request.player, &first.player)
 	battle := h.newBattleLocked(request.mode, request.key, first.player, &request.player, nil)
 	first.seat, request.seat = battle.Seats[0], battle.Seats[1]
 	h.logger.Info("PvP match established", "battle_id", battle.ID, "mode", request.mode.String(), "player1", first.player.PlayerID, "player2", request.player.PlayerID)
@@ -551,8 +564,18 @@ func (h *Hub) Finish(playerID, finishToken string, loseDeclaration bool, botResu
 			seat = request.seat
 		}
 	}
-	if seat == nil || seat.Player.PlayerID != playerID {
+	if seat != nil && seat.Player.PlayerID != playerID {
 		return FinishInfo{}, ErrUnknownToken
+	}
+	if seat == nil {
+		// The battle is gone (the server restarted or it was forgotten): close
+		// it on the client's side instead of blocking it on an error.
+		result := ResultDraw
+		if loseDeclaration {
+			result = ResultLose
+		}
+		h.logger.Info("PvP finish for an unknown battle", "player_id", playerID, "lose_declaration", loseDeclaration)
+		return FinishInfo{Result: result, Self: Player{PlayerID: playerID}}, nil
 	}
 	battle := seat.battle
 	if battle.Bot != nil && !battle.finished {
@@ -619,7 +642,11 @@ func (h *Hub) finishLocked(battle *Battle, outcome Outcome) {
 			winner = battle.Seats[outcome.Winner-1].Player.PlayerID
 		}
 		seat.send(battleResult(seat.finishToken, outcome.Record, winner))
-		seat.closeStream()
+		// The client closes the stream once it has shown the result; closing
+		// it here first reads as a disconnection mid-game.
+		if stream := seat.stream; stream != nil {
+			time.AfterFunc(2*time.Minute, stream.close)
+		}
 	}
 	if engine := h.engines[battle.engine]; engine != nil {
 		engine.send(encodeClose(battle.ID))

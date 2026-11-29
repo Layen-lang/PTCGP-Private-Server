@@ -22,6 +22,7 @@ import (
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/admin"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/assets"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/control"
@@ -78,6 +79,10 @@ func runPanel(args []string) {
 		fatal(err)
 	}
 	defer state.Close()
+	battle.Default().SetLogger(slog.Default())
+	if err := battle.Default().LoadSettings(filepath.Join(*projectRoot, "data", "pvp.json")); err != nil {
+		slog.Warn("PvP settings ignored", "error", err)
+	}
 	runner, err := control.NewMultiRunner(cfg, *projectRoot, state)
 	if err != nil {
 		fatal(err)

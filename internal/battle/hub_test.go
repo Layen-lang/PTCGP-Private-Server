@@ -221,6 +221,9 @@ func TestBattleFlowWithAnEngine(t *testing.T) {
 	if _, err := hub.Finish("b", report, false, ResultDraw); err != ErrUnknownToken {
 		t.Fatalf("another player's token: err = %v", err)
 	}
+	if unknown, err := hub.Finish("a", "forgotten", true, ResultDraw); err != nil || unknown.Result != ResultLose {
+		t.Fatalf("unknown battle with a lose declaration = %+v, %v", unknown, err)
+	}
 }
 
 func TestClientMessagesParse(t *testing.T) {

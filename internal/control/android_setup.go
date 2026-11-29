@@ -443,7 +443,7 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 		if _, err := r.adb(ctx, serial, "push", local, remote); err != nil {
 			return err
 		}
-		if _, err := r.shell(ctx, serial, "mkdir -p "+shellQuote(remoteBackupDir)+" && (test -e "+shellQuote(backup)+" || cp "+shellQuote(library)+" "+shellQuote(backup)+")"); err != nil {
+		if _, err := r.shell(ctx, serial, "mkdir -p "+shellQuote(remoteBackupDir)+" && (test -e "+shellQuote(backup)+" || cp "+shellQuote(actual)+" "+shellQuote(backup)+")"); err != nil {
 			return err
 		}
 		if err := r.checkHash(ctx, serial, backup, m.SourceSHA256); err != nil {

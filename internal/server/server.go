@@ -90,7 +90,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	battleServer := battle.Default().NewGRPCServer()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
-			if r.URL.Path == battle.ConnectMethod {
+			if battle.IsBattlePath(r.URL.Path) {
 				battleServer.ServeHTTP(w, r)
 				return
 			}

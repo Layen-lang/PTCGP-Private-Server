@@ -247,6 +247,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.validateMutation(w, r) {
 			h.action(w, r, strings.TrimPrefix(switchPath, "actions/"))
 		}
+	case strings.HasPrefix(r.URL.Path, "/api/control/pvp"):
+		h.pvp(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/assets/image/"):
 		backend := h.proxy
 		if devices, ok := h.runner.(interface{ Routing() (string, string) }); ok {

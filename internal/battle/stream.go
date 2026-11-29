@@ -12,8 +12,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ConnectMethod is the battle stream's gRPC path.
-const ConnectMethod = "/lettuce.battle_server.schema.Battle/Connect"
+// ConnectMethod is the battle stream's gRPC path. The client's generated
+// service uses the package "lettuce.battle_server" even though its messages
+// live in "lettuce.battle_server.schema".
+const ConnectMethod = "/lettuce.battle_server.Battle/Connect"
+
+// IsBattlePath reports whether an HTTP/2 path belongs to the battle stream.
+func IsBattlePath(path string) bool {
+	return path == ConnectMethod || path == "/lettuce.battle_server.schema.Battle/Connect"
+}
 
 // rawCodec passes protobuf bytes through untouched: the battle stream is
 // plain protobuf (not the Takasho packer) and is composed by messages.go.
@@ -88,7 +95,7 @@ func (s *Seat) closeStream() {
 
 func (h *Hub) serveStream(_ any, stream grpc.ServerStream) error {
 	method, _ := grpc.MethodFromServerStream(stream)
-	if method != ConnectMethod {
+	if !IsBattlePath(method) {
 		return status.Error(codes.Unimplemented, "unknown battle method")
 	}
 	var first []byte
@@ -110,6 +117,7 @@ func (h *Hub) serveStream(_ any, stream grpc.ServerStream) error {
 	conn := newStreamConn()
 	seat, code := h.join(authToken, login.kind, conn)
 	if code != loginOK {
+		h.logger.Info("PvP battle login refused", "code", code, "kind", login.kind)
 		_ = stream.SendMsg(loginResult(uint64(code), ""))
 		return nil
 	}
