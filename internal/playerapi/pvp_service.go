@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // battleServerPort is the port StartBattle hands out with the Player API
@@ -197,22 +198,66 @@ func (s *pvpService) useRentalDeck(ctx context.Context, self battle.Player) (int
 	return used, nil
 }
 
-// reward records the battle for missions and returns the acquisition result.
-func (s *pvpService) reward(ctx context.Context, info battle.FinishInfo, _ int32) (*itemacquisition.ItemAcquisitionResult, error) {
-	if info.Result == battle.ResultWin {
+// settle records a finished battle once per player and reports whether it
+// was new, so a repeated FinishBattle never grants its rewards twice.
+func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo) (bool, error) {
+	if info.BattleID == "" {
+		return false, nil
+	}
+	opponent := info.Opponent.Nickname
+	opponentID := info.Opponent.PlayerID
+	if info.Bot != nil {
+		opponentID = info.Bot.DeckID
+		if data, err := s.players.PvpData(); err == nil {
+			opponent = data.BotDecks[info.Bot.DeckID].Name
+		}
+	}
+	added, err := s.players.AddPvpRecord(ctx, store.PvpRecord{PlayerID: info.Self.PlayerID, Mode: info.Mode.String(), BattleID: info.BattleID, OpponentID: opponentID, OpponentName: opponent, Result: int32(info.Result)})
+	if err != nil {
+		return false, status.Error(codes.Internal, "cannot record the battle")
+	}
+	if added && info.Result == battle.ResultWin {
 		key := player.ActionPVPWon
 		if info.Mode == battle.ModeRank {
 			key = player.ActionPVPRankWon
 		}
 		if err := s.players.AddAction(ctx, info.Self.PlayerID, key, "", 1, true); err != nil {
-			return nil, status.Error(codes.Internal, "cannot record PvP win")
+			return false, status.Error(codes.Internal, "cannot record PvP win")
 		}
 	}
-	profile, err := s.players.Profile(ctx, info.Self.PlayerID)
+	return added, nil
+}
+
+// acquisition returns the player's resources after a battle.
+func (s *pvpService) acquisition(ctx context.Context, playerID string) (*itemacquisition.ItemAcquisitionResult, error) {
+	profile, err := s.players.Profile(ctx, playerID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "local profile unavailable")
 	}
 	return emptyItemAcquisitionResult(profile), nil
+}
+
+// records returns a player's recent battles of a mode for the history lists.
+func (s *pvpService) records(ctx context.Context, mode battle.Mode) ([]*pvppb.PvpBattleRecord, error) {
+	current, err := currentPlayer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := s.players.PvpRecords(ctx, current.ID, mode.String(), 30)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot list versus battles")
+	}
+	result := make([]*pvppb.PvpBattleRecord, 0, len(stored))
+	for _, record := range stored {
+		result = append(result, &pvppb.PvpBattleRecord{
+			BattleId:         record.BattleID,
+			Result:           pvppb.PvPResult(record.Result),
+			BattleFinishedAt: timestamppb.New(record.FinishedAt),
+			Self:             &pvppb.BattleRecordPlayerInfo{PlayerName: current.DisplayName},
+			Opponent:         &pvppb.BattleRecordPlayerInfo{PlayerName: record.OpponentName},
+		})
+	}
+	return result, nil
 }
 
 // opponentDeck is shown on the result screen.
@@ -233,4 +278,6 @@ func (s *pvpService) opponentDeck(ctx context.Context, opponent battle.Player) *
 
 func registerPvpServers(server grpc.ServiceRegistrar, service *pvpService) {
 	api.RegisterPvpCasualServer(server, pvpCasualServer{rules: newPrivateMatchRules(), pvp: service})
+	api.RegisterPvpRankServer(server, pvpRankServer{pvp: service})
+	api.RegisterPvpEventServer(server, pvpEventServer{pvp: service})
 }

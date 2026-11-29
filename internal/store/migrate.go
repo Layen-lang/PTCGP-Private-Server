@@ -16,6 +16,36 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   applied_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS player_pvp_rank (
+  player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+  season_id TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0 CHECK(points >= 0),
+  wins INTEGER NOT NULL DEFAULT 0 CHECK(wins >= 0),
+  losses INTEGER NOT NULL DEFAULT 0 CHECK(losses >= 0),
+  streak INTEGER NOT NULL DEFAULT 0 CHECK(streak >= 0),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(player_id,season_id)
+);
+CREATE TABLE IF NOT EXISTS player_pvp_emblem (
+  player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  wins INTEGER NOT NULL DEFAULT 0 CHECK(wins >= 0),
+  battles INTEGER NOT NULL DEFAULT 0 CHECK(battles >= 0),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(player_id,event_id)
+);
+CREATE TABLE IF NOT EXISTS player_pvp_records (
+  record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+  mode TEXT NOT NULL,
+  battle_id TEXT NOT NULL,
+  opponent_id TEXT NOT NULL DEFAULT '',
+  opponent_name TEXT NOT NULL DEFAULT '',
+  result INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL,
+  UNIQUE(player_id,battle_id)
+);
+CREATE INDEX IF NOT EXISTS player_pvp_records_recent ON player_pvp_records(player_id,mode,finished_at DESC);
 CREATE TABLE IF NOT EXISTS devices (
   device_account TEXT PRIMARY KEY,
   password_hash BLOB,

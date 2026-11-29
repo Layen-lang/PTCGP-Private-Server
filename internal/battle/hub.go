@@ -85,6 +85,8 @@ type Player struct {
 	Level     uint64
 	EmblemIDs []string
 	Stance    int32
+	// MainRank and SubRank are the ranked season rank shown to the opponent.
+	MainRank, SubRank int32
 	// Serial is the device the player plays on; its engine host is
 	// preferred to run the battle.
 	Serial string
@@ -543,6 +545,7 @@ func (h *Hub) joinTimeout(battleID string) {
 type FinishInfo struct {
 	BattleID string
 	Mode     Mode
+	Key      string
 	Result   Result
 	Self     Player
 	Opponent Player
@@ -600,7 +603,7 @@ func (h *Hub) Finish(playerID, finishToken string, loseDeclaration bool, botResu
 		h.finishLocked(battle, Outcome{State: stateForceEnd, Winner: 2 - seat.index, Conceded: seat.index + 1, Reason: "lose declaration"})
 	}
 	seat.reported = true
-	info := FinishInfo{BattleID: battle.ID, Mode: battle.Mode, Self: seat.Player, Bot: battle.Bot, Outcome: battle.outcome}
+	info := FinishInfo{BattleID: battle.ID, Mode: battle.Mode, Key: battle.Key, Self: seat.Player, Bot: battle.Bot, Outcome: battle.outcome}
 	if opponent := seat.Opponent(); opponent != nil {
 		info.Opponent = opponent.Player
 	}

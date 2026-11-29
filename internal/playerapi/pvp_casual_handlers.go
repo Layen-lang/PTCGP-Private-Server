@@ -109,19 +109,21 @@ func (s pvpCasualServer) GetPrivateMatchRuleV1(ctx context.Context, request *api
 	return &api.PvpCasualGetPrivateMatchRuleV1_Types_Response{RuleSetting: setting}, nil
 }
 
-// The local server never completes versus battles, so both histories are empty.
-func (pvpCasualServer) ListPublicMatchBattleRecordsV1(ctx context.Context, _ *api.PvpCasualListPublicMatchBattleRecordsV1_Types_Request) (*api.PvpCasualListPublicMatchBattleRecordsV1_Types_Response, error) {
-	if _, err := currentPlayer(ctx); err != nil {
+// The histories list the player's local versus battles.
+func (s pvpCasualServer) ListPublicMatchBattleRecordsV1(ctx context.Context, _ *api.PvpCasualListPublicMatchBattleRecordsV1_Types_Request) (*api.PvpCasualListPublicMatchBattleRecordsV1_Types_Response, error) {
+	records, err := s.pvp.records(ctx, battle.ModeCasualRandom)
+	if err != nil {
 		return nil, err
 	}
-	return &api.PvpCasualListPublicMatchBattleRecordsV1_Types_Response{}, nil
+	return &api.PvpCasualListPublicMatchBattleRecordsV1_Types_Response{Records: records}, nil
 }
 
-func (pvpCasualServer) ListPrivateMatchBattleRecordsV1(ctx context.Context, _ *api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Request) (*api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Response, error) {
-	if _, err := currentPlayer(ctx); err != nil {
+func (s pvpCasualServer) ListPrivateMatchBattleRecordsV1(ctx context.Context, _ *api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Request) (*api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Response, error) {
+	records, err := s.pvp.records(ctx, battle.ModeCasualPrivate)
+	if err != nil {
 		return nil, err
 	}
-	return &api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Response{}, nil
+	return &api.PvpCasualListPrivateMatchBattleRecordsV1_Types_Response{Records: records}, nil
 }
 
 func (s pvpCasualServer) RequestPublicMatchingV2(ctx context.Context, request *api.PvpCasualRequestPublicMatchingV2_Types_Request) (*api.PvpCasualRequestPublicMatchingV2_Types_Response, error) {
@@ -188,11 +190,10 @@ func (s pvpCasualServer) FinishBattleV1(ctx context.Context, request *api.PvpCas
 	if err != nil {
 		return nil, err
 	}
-	casualType := int32(1)
-	if info.Mode == battle.ModeCasualPrivate {
-		casualType = 2
+	if _, err := s.pvp.settle(ctx, info); err != nil {
+		return nil, err
 	}
-	acquisition, err := s.pvp.reward(ctx, info, casualType)
+	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID)
 	if err != nil {
 		return nil, err
 	}
