@@ -19,7 +19,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A tag pushed again (after a history rewrite, for example) must not rebuild
+  # a published release: its date, assets and download counts stay as they
+  # are. A manual run still rebuilds an existing release in place.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.guard.outputs.publish }}
+    steps:
+      - id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] && gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; then
+            echo "::notice::Release $RELEASE_TAG is already published and is left unchanged. Run this workflow manually to rebuild it in place."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   windows-release:
+    needs: check
+    if: needs.check.outputs.publish == 'true'
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
