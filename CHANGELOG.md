@@ -6,6 +6,8 @@ revision for that game version.
 
 ## Unreleased
 
+## [1.8.1.5] - 2026-11-30
+
 ### Added
 
 - Local PvP between devices in local mode: random and private matches,
