@@ -182,6 +182,12 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if h.validateMutation(w, r) {
 			h.playerAction(w, r, parts[1], true)
 		}
+	case len(parts) == 3 && parts[0] == "players" && parts[2] == "pvp" && r.Method == http.MethodGet:
+		h.playerPvp(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "players" && parts[2] == "pvp" && r.Method == http.MethodPut:
+		if h.validateMutation(w, r) {
+			h.playerPvp(w, r, parts[1])
+		}
 	case len(parts) == 3 && parts[0] == "players" && parts[2] == "duplicate" && r.Method == http.MethodPost:
 		if h.validateMutation(w, r) {
 			h.duplicatePlayer(w, r, parts[1])

@@ -54,7 +54,7 @@ func (h *Hub) runSparring(id string) {
 		return
 	}
 	conn := newStreamConn()
-	seat, code := h.join(info.AuthToken, clientJoin, conn)
+	seat, code := h.join(info.AuthToken, clientJoin, 0, conn)
 	if code != loginOK {
 		return
 	}
@@ -71,7 +71,7 @@ func (h *Hub) runSparring(id string) {
 			}
 			switch num {
 			case serverInitialData:
-				h.handleClient(seat, clientMessage{kind: clientReady})
+				h.handleClient(seat, conn, clientMessage{kind: clientReady})
 			case serverBattleResult:
 				body, _ := protowire.ConsumeBytes(message[n:])
 				report := ""

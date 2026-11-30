@@ -205,11 +205,14 @@ func loginResult(code uint64, resumeToken string) []byte {
 	return serverMessage(serverLoginResult, b)
 }
 
-func initialData(event engineEvent) []byte {
+func initialData(event engineEvent, progresses [][]byte) []byte {
 	var b []byte
 	b = appendBytes(b, 1, event.hidden)
 	if event.hasNext {
 		b = appendBytes(b, 2, event.next)
+	}
+	for _, progress := range progresses {
+		b = appendBytes(b, 3, progress)
 	}
 	if event.remaining != nil {
 		b = appendBytes(b, 4, remainingTime(event.remaining))

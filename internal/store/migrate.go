@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS player_pvp_records (
   UNIQUE(player_id,battle_id)
 );
 CREATE INDEX IF NOT EXISTS player_pvp_records_recent ON player_pvp_records(player_id,mode,finished_at DESC);
+CREATE TABLE IF NOT EXISTS player_pvp_claims (
+  player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
+  claim_id TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  PRIMARY KEY(player_id,claim_id)
+);
 CREATE TABLE IF NOT EXISTS devices (
   device_account TEXT PRIMARY KEY,
   password_hash BLOB,

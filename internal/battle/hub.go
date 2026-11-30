@@ -69,6 +69,10 @@ const (
 
 // Deck is the engine setup of one player's deck.
 type Deck struct {
+	Name                        string
+	CaseType, PublicSetting     int32
+	DisplayOrder                int64
+	MainCards                   map[string]int32
 	Cards                       []string
 	Energies                    []int32
 	ShieldID, PlayMatID, CoinID string
@@ -122,13 +126,13 @@ func DefaultOptions() Options {
 		TicketLifetime:  10 * time.Minute,
 		JoinTimeout:     90 * time.Second,
 		DisconnectGrace: 45 * time.Second,
-		PollInterval:    2 * time.Second,
+		PollInterval:    time.Second,
 	}
 }
 
 var (
 	ErrNoMatch      = errors.New("no established battle for this player")
-	ErrNoEngine     = errors.New("no device can host the battle; keep a game in local mode open")
+	ErrNoEngine     = errors.New("neither player's game can host the battle")
 	ErrUnknownToken = errors.New("unknown battle token")
 	ErrNotFinished  = errors.New("the battle is not finished yet")
 )
@@ -154,20 +158,23 @@ type Outcome struct {
 
 // Seat is one player's place in a battle.
 type Seat struct {
-	battle      *Battle
-	index       int // 0 or 1; the engine's battle player id is index+1
-	Player      Player
-	authToken   string
-	finishToken string
-	started     bool // StartBattle was called
-	connected   bool
-	ready       bool
-	gameStarted bool
-	joinedOnce  bool
-	stream      *streamConn
-	pending     [][]byte // progress held until GameStart
-	reported    bool     // FinishBattle was called
-	disconnect  *time.Timer
+	battle          *Battle
+	index           int // 0 or 1; the engine's battle player id is index+1
+	Player          Player
+	authToken       string
+	finishToken     string
+	started         bool // StartBattle was called
+	connected       bool
+	ready           bool
+	gameStarted     bool
+	initialSnapshot *engineEvent // Cursor zero precedes the engine's opening progress.
+	replayBase      uint32       // Cursor immediately before the retained progress messages.
+	replay          []progressFrame
+	joinedOnce      bool
+	stream          *streamConn
+	pending         [][]byte // progress held until GameStart
+	reported        bool     // FinishBattle was called
+	disconnect      *time.Timer
 }
 
 // Battle is one established match.
@@ -496,7 +503,7 @@ func (h *Hub) StartBattle(playerID string) (StartInfo, error) {
 	return info, nil
 }
 
-// engineForLocked picks a connected engine host, preferring the players' devices.
+// engineForLocked picks the engine host: the game of one of the players.
 func (h *Hub) engineForLocked(battle *Battle) string {
 	if battle.engine != "" {
 		if engine := h.engines[battle.engine]; engine != nil && engine.ready {
@@ -510,16 +517,6 @@ func (h *Hub) engineForLocked(battle *Battle) string {
 		if engine := h.engines[seat.Player.Serial]; engine != nil && engine.ready {
 			return seat.Player.Serial
 		}
-	}
-	serials := make([]string, 0, len(h.engines))
-	for serial, engine := range h.engines {
-		if engine.ready {
-			serials = append(serials, serial)
-		}
-	}
-	sort.Strings(serials)
-	if len(serials) > 0 {
-		return serials[0]
 	}
 	return ""
 }
@@ -663,6 +660,7 @@ type HistoryEntry struct {
 	BattleID   string    `json:"battleId"`
 	Mode       string    `json:"mode"`
 	Players    []string  `json:"players"`
+	Decks      []string  `json:"decks"`
 	Winner     string    `json:"winner,omitempty"`
 	Bot        bool      `json:"bot"`
 	Reason     string    `json:"reason,omitempty"`
@@ -675,10 +673,12 @@ func (h *Hub) recordLocked(battle *Battle) {
 	for _, seat := range battle.Seats {
 		if seat != nil {
 			entry.Players = append(entry.Players, seat.Player.PlayerID)
+			entry.Decks = append(entry.Decks, seat.Player.Deck.label())
 		}
 	}
 	if battle.Bot != nil {
 		entry.Players = append(entry.Players, "bot:"+battle.Bot.DeckID)
+		entry.Decks = append(entry.Decks, battle.Bot.DeckID)
 		if battle.outcome.Winner == 2 {
 			entry.Winner = "bot:" + battle.Bot.DeckID
 		}

@@ -140,3 +140,30 @@ func (r *NativeRunner) removePvpTunnel(ctx context.Context, serial, reverses str
 	_, err := r.adb(ctx, serial, "reverse", "--remove", device)
 	return err
 }
+
+// PvpLoaderStale reports whether the device carries an engine host older
+// than this build's (or none while local mode is applied), so launching an
+// account sets local mode up again and the game loads the current library.
+func (r *NativeRunner) PvpLoaderStale(ctx context.Context) bool {
+	if HostServer == nil {
+		return false
+	}
+	if data, _ := battle.Loader(); data == nil {
+		return false
+	}
+	serial, err := r.discover(ctx)
+	if err != nil {
+		return false
+	}
+	library, err := r.libraryPath(ctx, serial, r.cfg.Patch.Library)
+	if err != nil {
+		return false
+	}
+	return !r.loaderCurrent(ctx, serial, library)
+}
+
+// PvpLoaderStale checks the selected device.
+func (m *MultiRunner) PvpLoaderStale(ctx context.Context) bool {
+	device, ok := m.devices[m.selected].(interface{ PvpLoaderStale(context.Context) bool })
+	return ok && device.PvpLoaderStale(ctx)
+}

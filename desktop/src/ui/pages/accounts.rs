@@ -1,7 +1,7 @@
 //! Port of `AccountsPage.tsx`: profile rail with drag reordering, profile
 //! editor, resources, card collection, cosmetics, create and delete dialogs.
 
-use crate::api::{AndroidDevice, Api, Bootstrap, CardPage, CatalogResult, PlayerSummary, Profile, VisualCatalogItem};
+use crate::api::{AndroidDevice, Api, Bootstrap, CardPage, CatalogResult, PlayerPvp, PlayerSummary, Profile, VisualCatalogItem};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
 use crate::ui::app::PageEvent;
@@ -69,6 +69,19 @@ enum RowState {
     Idle,
     Busy,
     Saved,
+}
+
+/// Ranked points and emblem event wins of the selected account.
+struct PvpEditor {
+    progress: PlayerPvp,
+    points: Entity<InputState>,
+    wins: Entity<InputState>,
+    losses: Entity<InputState>,
+    event_wins: Vec<Entity<InputState>>,
+}
+
+fn pvp_number(field: &Entity<InputState>, cx: &App) -> Option<i64> {
+    forms::text(field, cx).trim().parse().ok().filter(|v| (0..=1_000_000).contains(v))
 }
 
 struct ProfileForm {
@@ -154,6 +167,12 @@ pub struct AccountsPage {
     peripheral_busy: String,
     /// The premium pass is being granted or removed.
     premium_busy: bool,
+    /// Versus progress, folded under the premium pass.
+    pvp: Option<PvpEditor>,
+    pvp_open: bool,
+    pvp_busy: bool,
+    pvp_request: u64,
+    pvp_notice: Option<String>,
     /// Set by async callbacks: create the visible cards' quantity fields on the next render (needs the window).
     pending_sync: bool,
     _subs: Vec<Subscription>,
@@ -173,7 +192,7 @@ impl AccountsPage {
             max_level: highest_level(&bootstrap), max_level_experience: bootstrap.max_level_experience,
             api, emulator, players: bootstrap.players, selected, profiles: HashMap::new(), section: Section::Profile, can_launch: false, devices, busy: false,
             deleting: None, create: None, form: None, icons: Vec::new(), owned_icons: None, emblems: None, owned_emblems: HashSet::new(), decoration_busy: String::new(), resources: Vec::new(), owned: None, rows: HashMap::new(), cards: None,
-            peripherals: Vec::new(), peripheral_query: None, peripheral_filter: -1, peripheral_busy: String::new(), premium_busy: false, pending_sync: false, _subs: Vec::new(),
+            peripherals: Vec::new(), peripheral_query: None, peripheral_filter: -1, peripheral_busy: String::new(), premium_busy: false, pvp: None, pvp_open: false, pvp_busy: false, pvp_request: 0, pvp_notice: None, pending_sync: false, _subs: Vec::new(),
         };
         // Prefetch every profile so switching is instant (web: profileCache).
         for player in page.players.clone() {
@@ -275,7 +294,80 @@ impl AccountsPage {
         cx.notify();
     }
 
+    fn load_pvp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pvp_request += 1;
+        let request = self.pvp_request;
+        self.pvp = None;
+        self.pvp_notice = None;
+        let id = self.selected.clone();
+        spawn_api_in(window, cx, &self.api, move |api| api.player_pvp(&id), move |this, result, window, cx| {
+            if this.pvp_request != request { return }
+            match result {
+                Ok(progress) => {
+                    let season = progress.season.clone().unwrap_or_default();
+                    this.pvp = Some(PvpEditor {
+                        points: forms::text_state(&season.points.to_string(), "0", window, cx),
+                        wins: forms::text_state(&season.wins.to_string(), "0", window, cx),
+                        losses: forms::text_state(&season.losses.to_string(), "0", window, cx),
+                        event_wins: progress.events.iter().map(|e| forms::text_state(&e.wins.to_string(), "0", window, cx)).collect(),
+                        progress,
+                    });
+                }
+                Err(e) => error(cx, e),
+            }
+        });
+    }
+
+    /// Saves the season counters (None) or one event's wins.
+    fn save_pvp(&mut self, event_index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pvp_busy { return }
+        let Some(editor) = &self.pvp else { return };
+        self.pvp_notice = None;
+        let invalid = |cx: &mut Context<Self>| cx.emit(PageEvent::Error(t("versus.progressInvalid")));
+        let mut input = serde_json::json!({});
+        if let Some(i) = event_index {
+            let Some(event) = editor.progress.events.get(i) else { return };
+            let Some(wins) = pvp_number(&editor.event_wins[i], cx) else { return invalid(cx) };
+            input = serde_json::json!({"eventId": event.id, "eventWins": wins});
+        } else {
+            let Some(season) = &editor.progress.season else { return };
+            input["seasonId"] = season.id.clone().into();
+            for (key, field, old) in [("seasonPoints", &editor.points, season.points), ("seasonWins", &editor.wins, season.wins), ("seasonLosses", &editor.losses, season.losses)] {
+                let Some(value) = pvp_number(field, cx) else { return invalid(cx) };
+                if value != old { input[key] = value.into() }
+            }
+        }
+        let id = self.selected.clone();
+        let request = self.pvp_request;
+        self.pvp_busy = true;
+        spawn_api_in(window, cx, &self.api, move |api| api.update_player_pvp(&id, input), move |this, result, window, cx| {
+            this.pvp_busy = false;
+            if this.pvp_request != request { return }
+            match result {
+                Ok(mut updated) => {
+                    let Some(editor) = &mut this.pvp else { return };
+                    // Keep unsaved edits in the other fields.
+                    if let Some(i) = event_index {
+                        let id = editor.progress.events[i].id.clone();
+                        if let Some(event) = updated.events.into_iter().find(|e| e.id == id) {
+                            forms::set_text(&editor.event_wins[i], &event.wins.to_string(), window, cx);
+                            editor.progress.events[i] = event;
+                        }
+                    } else if let Some(season) = updated.season.take() {
+                        forms::set_text(&editor.points, &season.points.to_string(), window, cx);
+                        forms::set_text(&editor.wins, &season.wins.to_string(), window, cx);
+                        forms::set_text(&editor.losses, &season.losses.to_string(), window, cx);
+                        editor.progress.season = Some(season);
+                    }
+                    this.pvp_notice = Some(t("versus.progressSaved"));
+                }
+                Err(e) => error(cx, e),
+            }
+        });
+    }
+
     fn build_form(&mut self, profile: &Profile, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_pvp(window, cx);
         let name = forms::text_state(&profile.player.display_name, "", window, cx);
         let level = forms::text_state(&profile.player.level.to_string(), "", window, cx);
         let experience = forms::text_state(&profile.player.experience.to_string(), "", window, cx);
@@ -883,7 +975,46 @@ impl AccountsPage {
                 .child(div().mt(px(16.)).flex().gap(px(12.)).max_w(px(768.)).children(slots))
                 .child(emblem_body)));
 
-        div().child(kit::section_intro(t("accounts.identity"), Some(save.into_any_element()), p)).child(fields).child(locale).child(premium).child(pictures).child(emblems).into_any_element()
+        // Versus progress: ranked season and emblem events, folded.
+        let pvp_summary = self.pvp.as_ref().map(|editor| match &editor.progress.season {
+            Some(season) => tf("accounts.pvpSummary", &[("rank", &crate::ui::pages::versus::rank_label(season.main_rank, season.sub_rank)), ("points", &season.points)]),
+            None => t("accounts.pvpNoSeason"),
+        });
+        let pvp_body = self.pvp.as_ref().map(|editor| {
+            let busy = self.pvp_busy;
+            div().pb(px(8.)).flex().flex_col().gap(px(16.)).max_w(px(768.))
+                .when_some(self.pvp_notice.clone(), |d, notice| d.child(div().p(px(10.)).rounded(px(8.)).bg(p.brand_soft).text_color(p.brand_dark).text_size(px(13.)).child(notice)))
+                .when_some(editor.progress.season.clone(), |d, season| d.child(div().flex().flex_col().gap(px(10.))
+                    .child(div().flex().items_center().gap(px(10.))
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::BOLD).child(t("versus.ranked")))
+                        .child(kit::badge(crate::ui::pages::versus::rank_label(season.main_rank, season.sub_rank), p.brand_soft, p.brand_dark))
+                        .child(div().text_size(px(12.)).text_color(p.muted).child(if season.open { tf("versus.seasonOpen", &[("id", &season.id)]) } else { tf("versus.seasonClosed", &[("id", &season.id)]) })))
+                    .child(div().flex().items_end().gap(px(12.))
+                        .child(div().flex_1().child(kit::field(t("versus.points"), forms::input(&editor.points), None, p)))
+                        .child(div().flex_1().child(kit::field(t("versus.wins"), forms::input(&editor.wins), None, p)))
+                        .child(div().flex_1().child(kit::field(t("versus.losses"), forms::input(&editor.losses), None, p)))
+                        .child(kit::button("save-season", Kind::Secondary, t("common.apply"), Some("check"), busy, p).on_click(cx.listener(|this, _, window, cx| this.save_pvp(None, window, cx)))))))
+                .children(editor.progress.events.iter().zip(&editor.event_wins).enumerate().map(|(i, (event, field))| div().flex().flex_col().gap(px(10.))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::BOLD).child(event.name.clone()))
+                    .child(div().flex().items_end().gap(px(12.))
+                        .child(div().w(px(220.)).child(kit::field(t("versus.eventWins"), forms::input(field), Some(tf("versus.eventWinsHint", &[("max", &event.max_wins)])), p)))
+                        .child(kit::button(("save-event", i), Kind::Secondary, t("common.apply"), Some("check"), busy, p).on_click(cx.listener(move |this, _, window, cx| this.save_pvp(Some(i), window, cx)))))))
+                .when(editor.progress.season.is_none() && editor.progress.events.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(p.muted).child(t("accounts.pvpEmpty"))))
+        });
+        let pvp_open = self.pvp_open;
+        // A small line under the premium pass: it's rarely needed.
+        let versus = div().mt(px(12.))
+            .child(div().id("fold-pvp").flex().items_center().gap(px(8.)).cursor_pointer().text_size(px(13.))
+                .child(icon(if pvp_open { "chevron-down" } else { "chevron-right" }, 14., p.muted))
+                .child(div().font_weight(FontWeight::BOLD).child(t("accounts.pvp")))
+                .when_some(pvp_summary, |d, summary| d.child(div().text_color(p.muted).child(summary)))
+                .on_click(cx.listener(|this, _, _, cx| { this.pvp_open = !this.pvp_open; cx.notify() })))
+            .when(pvp_open, |d| d.child(div().mt(px(12.)).pl(px(22.)).child(match pvp_body {
+                Some(body) => body,
+                None => div().pb(px(12.)).child(kit::skeleton(p).h(px(64.)).max_w(px(768.))),
+            })));
+        div().child(kit::section_intro(t("accounts.identity"), Some(save.into_any_element()), p)).child(fields).child(locale).child(premium)
+            .child(versus).child(pictures).child(emblems).into_any_element()
     }
 
     fn render_resources(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {

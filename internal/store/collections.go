@@ -74,7 +74,7 @@ func (s *Store) LikeCollection(ctx context.Context, likerID, targetID string) (t
 	if _, err := tx.ExecContext(ctx, `INSERT INTO collection_likes(liker_player_id,target_player_id,liked_at,expires_at) VALUES(?,?,?,?)`, likerID, targetID, now.Unix(), expires.Unix()); err != nil {
 		return time.Time{}, false, err
 	}
-	if err := insertPresent(ctx, tx, targetID, ShopInventoryChange{Route: PresentRouteCollectionLike, SenderID: likerID}, now.Unix()); err != nil {
+	if err := insertPresent(ctx, tx, targetID, thankPresent(PresentRouteCollectionLike, likerID), now.Unix()); err != nil {
 		return time.Time{}, false, err
 	}
 	return expires, true, tx.Commit()

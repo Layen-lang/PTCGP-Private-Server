@@ -28,12 +28,14 @@ type PvpDeck struct {
 
 // RankSeason is one ranked-match season.
 type RankSeason struct {
-	ID         string
-	BotGroupID string
-	OpenAt     time.Time
-	CloseAt    time.Time
-	NoClose    bool
-	Ranks      []SeasonRank
+	ID            string
+	BotGroupID    string
+	OpenAt        time.Time
+	CloseAt       time.Time
+	NoClose       bool
+	ResultOpenAt  time.Time
+	ResultCloseAt time.Time // Zero for a result announcement without an end.
+	Ranks         []SeasonRank
 }
 
 // SeasonRank is a rank band of a season, ordered by Order.
@@ -48,6 +50,9 @@ type SeasonRank struct {
 	LosePoint  int64
 	Relegation bool
 	WinBonus   []int64
+	// End-of-season rewards for a final rank without a ranking place.
+	RewardIDs []string
+	EmblemID  string
 }
 
 // EmblemEvent is one emblem (versus event) battle.
@@ -60,6 +65,8 @@ type EmblemEvent struct {
 	NoClose    bool
 	Steps      []EmblemEventStep
 	ExpReward  int64
+	// DropRewardIDs may drop after a win (PvpBattleReward probabilities).
+	DropRewardIDs []string
 }
 
 // EmblemEventStep is a win threshold of an emblem event.
@@ -69,6 +76,15 @@ type EmblemEventStep struct {
 	Threshold     int64
 	ThresholdType int32
 	StepType      int32
+	RewardIDs     []string
+}
+
+// PvpReward is one PvpBattleReward row: an item, granted with a probability.
+type PvpReward struct {
+	ItemType          int
+	ItemID            string
+	Amount            int64
+	ProbabilityPerMil int
 }
 
 // PvpData is the master data used by local PvP.
@@ -80,6 +96,7 @@ type PvpData struct {
 	EmblemEvents []EmblemEvent
 	CasualExp    map[int32]int64
 	RankExp      int64
+	Rewards      map[string][]PvpReward
 }
 
 type pvpDeckRow struct {
@@ -110,10 +127,11 @@ type pvpScheduleRow struct {
 }
 
 type pvpSeasonRow struct {
-	SeasonID   string
-	BotGroupID string
-	ScheduleID string
-	Cancelled  bool
+	SeasonID         string
+	BotGroupID       string
+	ScheduleID       string
+	ResultScheduleID string
+	Cancelled        bool
 }
 
 type pvpSeasonRankRow struct {
@@ -140,6 +158,7 @@ type pvpEmblemEventRow struct {
 	ScheduleID    string
 	Steps         []string
 	Exp           int64
+	Rewards       []string
 }
 
 type pvpEmblemStepRow struct {
@@ -148,6 +167,22 @@ type pvpEmblemStepRow struct {
 	Threshold         int64
 	ThresholdType     int32
 	StepType          int32
+	Rewards           []string
+}
+
+type pvpRewardRow struct {
+	RewardID          string
+	ItemType          int
+	ItemID            string
+	Amount            int64
+	ProbabilityPerMil int
+}
+
+type pvpRankRewardRow struct {
+	SeasonRankID string
+	EmblemID     string
+	RewardIDs    []string
+	RankingMax   int64
 }
 
 type pvpCasualRow struct {
@@ -172,7 +207,26 @@ func (c *Catalog) Pvp() (*PvpData, error) {
 }
 
 func (c *Catalog) loadPvp() (*PvpData, error) {
-	data := &PvpData{RentalDecks: map[string]PvpDeck{}, BotDecks: map[string]PvpDeck{}, BotGroups: map[string][]string{}, CasualExp: map[int32]int64{}}
+	data := &PvpData{RentalDecks: map[string]PvpDeck{}, BotDecks: map[string]PvpDeck{}, BotGroups: map[string][]string{}, CasualExp: map[int32]int64{}, Rewards: map[string][]PvpReward{}}
+	rewardRows, err := readLocalized[pvpRewardRow](c, "PvpBattleReward.json")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rewardRows {
+		data.Rewards[row.RewardID] = append(data.Rewards[row.RewardID], PvpReward{ItemType: row.ItemType, ItemID: row.ItemID, Amount: row.Amount, ProbabilityPerMil: row.ProbabilityPerMil})
+	}
+	// Local profiles have no worldwide ranking: a final rank gets the rewards
+	// listed without a ranking place.
+	rankRewards := map[string]pvpRankRewardRow{}
+	rankRewardRows, err := readLocalized[pvpRankRewardRow](c, "RankMatchBattleRewards.json")
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rankRewardRows {
+		if row.RankingMax == 0 {
+			rankRewards[row.SeasonRankID] = row
+		}
+	}
 	for _, table := range []string{"RentalDeck.json", "RentalDeckV2.json", "PvpBotDeck.json"} {
 		rows, err := readLocalized[pvpDeckRow](c, table)
 		if err != nil {
@@ -248,7 +302,7 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		return nil, err
 	}
 	for _, row := range rankRows {
-		ranks[row.SeasonID] = append(ranks[row.SeasonID], SeasonRank{ID: row.RankMatchSeasonRankID, Order: row.Order, MainRank: row.MainRank, SubRank: row.SubRank, MinPoint: row.RangeMinPoint, MaxPoint: row.RangeMaxPoint, WinPoint: row.WinPoint, LosePoint: row.LosePoint, Relegation: row.Relegation, WinBonus: bonuses[row.RankMatchWinBonusID]})
+		ranks[row.SeasonID] = append(ranks[row.SeasonID], SeasonRank{ID: row.RankMatchSeasonRankID, Order: row.Order, MainRank: row.MainRank, SubRank: row.SubRank, MinPoint: row.RangeMinPoint, MaxPoint: row.RangeMaxPoint, WinPoint: row.WinPoint, LosePoint: row.LosePoint, Relegation: row.Relegation, WinBonus: bonuses[row.RankMatchWinBonusID], RewardIDs: rankRewards[row.RankMatchSeasonRankID].RewardIDs, EmblemID: rankRewards[row.RankMatchSeasonRankID].EmblemID})
 	}
 	seasons, err := readLocalized[pvpSeasonRow](c, "PvpRankMatchSeason.json")
 	if err != nil {
@@ -261,7 +315,14 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		}
 		seasonRanks := ranks[row.SeasonID]
 		sort.Slice(seasonRanks, func(i, j int) bool { return seasonRanks[i].Order < seasonRanks[j].Order })
-		data.Seasons = append(data.Seasons, RankSeason{ID: row.SeasonID, BotGroupID: row.BotGroupID, OpenAt: open, CloseAt: closeAt, NoClose: noClose, Ranks: seasonRanks})
+		season := RankSeason{ID: row.SeasonID, BotGroupID: row.BotGroupID, OpenAt: open, CloseAt: closeAt, NoClose: noClose, Ranks: seasonRanks}
+		if start, end, unbounded, ok := window(row.ResultScheduleID); ok {
+			season.ResultOpenAt = start
+			if !unbounded {
+				season.ResultCloseAt = end
+			}
+		}
+		data.Seasons = append(data.Seasons, season)
 	}
 	sort.Slice(data.Seasons, func(i, j int) bool { return data.Seasons[i].OpenAt.Before(data.Seasons[j].OpenAt) })
 
@@ -271,7 +332,7 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		return nil, err
 	}
 	for _, row := range stepRows {
-		steps[row.EmblemEventStepID] = EmblemEventStep{ID: row.EmblemEventStepID, EmblemItemID: row.EmblemItemID, Threshold: row.Threshold, ThresholdType: row.ThresholdType, StepType: row.StepType}
+		steps[row.EmblemEventStepID] = EmblemEventStep{ID: row.EmblemEventStepID, EmblemItemID: row.EmblemItemID, Threshold: row.Threshold, ThresholdType: row.ThresholdType, StepType: row.StepType, RewardIDs: row.Rewards}
 	}
 	events, err := readLocalized[pvpEmblemEventRow](c, "PvpEmblemEventBattle.json")
 	if err != nil {
@@ -282,7 +343,7 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		if !ok {
 			continue
 		}
-		event := EmblemEvent{ID: row.EmblemEventID, Name: localized(row.NameMSID), DeckRuleID: row.PvpDeckRuleID, OpenAt: open, CloseAt: closeAt, NoClose: noClose, ExpReward: row.Exp}
+		event := EmblemEvent{ID: row.EmblemEventID, Name: localized(row.NameMSID), DeckRuleID: row.PvpDeckRuleID, OpenAt: open, CloseAt: closeAt, NoClose: noClose, ExpReward: row.Exp, DropRewardIDs: row.Rewards}
 		for _, id := range row.Steps {
 			if step, ok := steps[id]; ok {
 				event.Steps = append(event.Steps, step)
@@ -351,6 +412,23 @@ func (d *PvpData) ActiveSeason(now time.Time) (RankSeason, bool) {
 	return RankSeason{}, false
 }
 
+// ResultSeason returns the most recently announced results still visible at now.
+func (d *PvpData) ResultSeason(now time.Time) (RankSeason, bool) {
+	var selected RankSeason
+	for _, season := range d.Seasons {
+		if season.ResultOpenAt.IsZero() || now.Before(season.ResultOpenAt) {
+			continue
+		}
+		if !season.ResultCloseAt.IsZero() && !now.Before(season.ResultCloseAt) {
+			continue
+		}
+		if season.ResultOpenAt.After(selected.ResultOpenAt) {
+			selected = season
+		}
+	}
+	return selected, !selected.ResultOpenAt.IsZero()
+}
+
 // ActiveEmblemEvents returns the emblem events open at `now`.
 func (d *PvpData) ActiveEmblemEvents(now time.Time) []EmblemEvent {
 	var active []EmblemEvent
@@ -374,4 +452,21 @@ func (s RankSeason) Rank(points int64) SeasonRank {
 		}
 	}
 	return current
+}
+
+// CurrentSeason returns the open ranked season, or else the latest season
+// that has started, so local ranked play keeps working between seasons.
+func (d *PvpData) CurrentSeason(now time.Time) (RankSeason, bool) {
+	if season, ok := d.ActiveSeason(now); ok {
+		return season, true
+	}
+	for i := len(d.Seasons) - 1; i >= 0; i-- {
+		if !now.Before(d.Seasons[i].OpenAt) {
+			return d.Seasons[i], true
+		}
+	}
+	if len(d.Seasons) > 0 {
+		return d.Seasons[0], true
+	}
+	return RankSeason{}, false
 }

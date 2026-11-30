@@ -13,8 +13,10 @@ const (
 	giveCardUnlockAge         = 14 * 24 * time.Hour
 	dailyGiveCountPerFriend   = 1
 	dailyGiveCardReceiveLimit = 1
-	dailyThankRewardLimit     = 5
-	gameDayResetHourUTC       = 6
+	// ThankRewardSetting DAILY_RECEIVABLE_ITEMS_LIMIT: shop tickets a player
+	// can get per day from the thanks and reactions they receive.
+	dailyThankRewardLimit = 5
+	gameDayResetHourUTC   = 6
 )
 
 var ErrRuleViolation = errors.New("game rule violation")
@@ -162,13 +164,6 @@ func (s *Store) SendThankReward(ctx context.Context, senderID, targetID string, 
 	if duplicate != 0 {
 		return nil
 	}
-	var sentToday int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM thank_rewards WHERE sender_player_id=? AND sent_day=?`, senderID, day).Scan(&sentToday); err != nil {
-		return err
-	}
-	if sentToday >= dailyThankRewardLimit {
-		return fmt.Errorf("%w: daily thank reward limit reached", ErrRuleViolation)
-	}
 	route, ok := thankPresentRoutes[routeType]
 	if !ok {
 		return fmt.Errorf("%w: unknown thank route %d", ErrRuleViolation, routeType)
@@ -181,8 +176,9 @@ func (s *Store) SendThankReward(ctx context.Context, senderID, targetID string, 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO thank_rewards(sender_player_id,target_player_id,route_type,sent_at,sent_day) VALUES(?,?,?,?,?)`, senderID, targetID, routeType, now.Unix(), day); err != nil {
 		return err
 	}
-	// A thanks is a message-only present for its target.
-	if err := insertPresent(ctx, tx, targetID, ShopInventoryChange{Route: route, SenderID: senderID}, now.Unix()); err != nil {
+	// A thanks gives its target a shop ticket, within the daily limit
+	// applied when the present is received.
+	if err := insertPresent(ctx, tx, targetID, thankPresent(route, senderID), now.Unix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -197,6 +193,26 @@ const (
 	PresentRouteGiveCard       int32 = 130
 	PresentRouteGiveCardThank  int32 = 140
 )
+
+// thankPresent is the present a thanks or a reaction sends: one shop ticket.
+func thankPresent(route int32, senderID string) ShopInventoryChange {
+	return ShopInventoryChange{Kind: "currency", ID: thankRewardItem, Amount: 1, Route: route, SenderID: senderID}
+}
+
+const thankRewardItem = "SHOPTICKET"
+
+// thankRewardRoutes are the present routes whose shop tickets share the
+// daily limit ("up to five shop tickets per day from thanks and reactions").
+var thankRewardRoutes = []any{PresentRouteCollectionLike, PresentRouteFeedThank, PresentRoutePvpThank, PresentRouteTradeThank, PresentRouteGiveCardThank}
+
+func isThankRewardRoute(route int32) bool {
+	for _, value := range thankRewardRoutes {
+		if value.(int32) == route {
+			return true
+		}
+	}
+	return false
+}
 
 // thankPresentRoutes maps ThankReward RouteType to the PresentItem route.
 var thankPresentRoutes = map[int32]int32{1: PresentRoutePvpThank, 2: PresentRouteFeedThank, 3: PresentRouteTradeThank, 5: PresentRouteGiveCardThank}

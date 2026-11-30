@@ -50,6 +50,11 @@ func (d *emulatorFake) Action(_ context.Context, action Action) (Status, error) 
 	d.actions = append(d.actions, action)
 	d.status.Mode = string(action)
 	d.status.Server.Running = action == ActionLocal
+	// Like a real device, Local mounts the hosts routing and Official removes it.
+	d.status.Android.Routing = "officiel"
+	if action == ActionLocal {
+		d.status.Android.Routing = "local"
+	}
 	if action == ActionStop {
 		d.status.Mode = "stopped"
 	}

@@ -134,7 +134,7 @@ func (h *Hub) serveEngine(serial string, conn net.Conn) {
 		if battle.engine != serial || battle.finished || !battle.running {
 			continue
 		}
-		// The host's game stopped: its player loses; another device's host is a draw.
+		// The host's game stopped: its player loses.
 		outcome := Outcome{State: stateForceEnd, Reason: "engine host disconnected"}
 		for _, seat := range battle.Seats {
 			if seat.Player.Serial == serial {
@@ -163,17 +163,39 @@ func (h *Hub) handleEngineEvent(serial string, event engineEvent) {
 		h.logger.Info("PvP battle running", "battle_id", battle.ID, "device", serial)
 	case frameInitial:
 		if seat := battle.seatFor(event.target); seat != nil {
+			h.logger.Info("PvP initial snapshot", "battle_id", battle.ID, "seat", event.target, "cursor", event.progressID, "has_hints", len(event.next) > 0)
+			if event.progressID == 0 {
+				seat.initialSnapshot = &event
+				return
+			}
+			seat.replayBase = event.progressID
 			if event.remaining != nil {
 				battle.remaining = event.remaining
 			}
-			seat.send(initialData(event))
+			seat.send(initialData(event, nil))
 		}
 	case frameProgress:
 		if event.remaining != nil {
 			battle.remaining = event.remaining
 		}
 		if seat := battle.seatFor(event.target); seat != nil {
+			if initial := seat.initialSnapshot; initial != nil {
+				// InitialData carries the pre-setup snapshot together with the
+				// commands and private action hints that advance it to cursor 1.
+				initial.progressID = event.progressID
+				initial.hasNext, initial.next = event.hasNext, event.next
+				if event.remaining != nil {
+					initial.remaining = event.remaining
+				}
+				battle.remaining = initial.remaining
+				seat.replayBase = event.progressID
+				seat.send(initialData(*initial, event.items))
+				h.logger.Info("PvP opening progress delivered", "battle_id", battle.ID, "seat", event.target, "cursor", event.progressID, "progress_count", len(event.items), "has_hints", len(event.next) > 0)
+				seat.initialSnapshot = nil
+				return
+			}
 			message := gameProgress(event)
+			seat.rememberProgress(event.progressID, message)
 			if seat.gameStarted {
 				seat.send(message)
 			} else {

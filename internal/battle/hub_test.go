@@ -111,6 +111,20 @@ func TestStartBattleNeedsAnEngine(t *testing.T) {
 	}
 }
 
+func TestOnlyAPlayersDeviceHosts(t *testing.T) {
+	hub, _ := testHub(t)
+	fakeEngine(t, hub, "spectator")
+	hub.RequestMatching(testPlayer("a", "dev-a"), ModeEvent, "emblem")
+	hub.RequestMatching(testPlayer("b", "dev-b"), ModeEvent, "emblem")
+	if _, err := hub.StartBattle("a"); err != ErrNoEngine {
+		t.Fatalf("a third device hosted the battle: %v", err)
+	}
+	fakeEngine(t, hub, "dev-b")
+	if _, err := hub.StartBattle("a"); err != nil {
+		t.Fatalf("the second player's device should host: %v", err)
+	}
+}
+
 // readMessage returns the next queued server message's oneof field.
 func readMessage(t *testing.T, seat *Seat) (protowire.Number, []byte) {
 	t.Helper()
@@ -144,14 +158,14 @@ func TestBattleFlowWithAnEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seatA, code := hub.join(a.AuthToken, clientJoin, newStreamConn())
+	seatA, code := hub.join(a.AuthToken, clientJoin, 0, newStreamConn())
 	if code != loginOK {
 		t.Fatalf("join a = %d", code)
 	}
 	if num, _ := readMessage(t, seatA); num != serverLoginResult {
 		t.Fatalf("first message = %d, want login result", num)
 	}
-	seatB, _ := hub.join(b.AuthToken, clientJoin, newStreamConn())
+	seatB, _ := hub.join(b.AuthToken, clientJoin, 0, newStreamConn())
 	readMessage(t, seatB)
 
 	create := <-frames
@@ -162,21 +176,41 @@ func TestBattleFlowWithAnEngine(t *testing.T) {
 	remaining := &RemainingTime{Player1Total: 12000000000, Player1Action: 990000000, Player2Total: 12000000000, Player2Action: 990000000}
 	hub.handleEngineEvent("dev-a", engineEvent{kind: frameInitial, battleID: a.BattleID, target: 1, hidden: []byte{1}, hasNext: true, next: []byte{2}, remaining: remaining})
 	hub.handleEngineEvent("dev-a", engineEvent{kind: frameInitial, battleID: a.BattleID, target: 2, hidden: []byte{1}, remaining: remaining})
-	hub.handleEngineEvent("dev-a", engineEvent{kind: frameProgress, battleID: a.BattleID, target: 1, progressID: 1, items: [][]byte{{9}}, remaining: remaining})
-	if num, _ := readMessage(t, seatA); num != serverInitialData {
-		t.Fatalf("a got %d, want initial data", num)
+	hub.handleEngineEvent("dev-a", engineEvent{kind: frameProgress, battleID: a.BattleID, target: 1, progressID: 1, hasNext: true, next: []byte{3}, items: [][]byte{{9}}, remaining: remaining})
+	hub.handleEngineEvent("dev-a", engineEvent{kind: frameProgress, battleID: a.BattleID, target: 2, progressID: 1, hasNext: true, next: []byte{4}, items: [][]byte{{8}}, remaining: remaining})
+	for _, check := range []struct {
+		seat           *Seat
+		hint, progress byte
+	}{{seatA, 3, 9}, {seatB, 4, 8}} {
+		num, body := readMessage(t, check.seat)
+		if num != serverInitialData {
+			t.Fatalf("got %d, want initial data", num)
+		}
+		var hint, progress []byte
+		var cursor uint64
+		if err := fields(body, func(n protowire.Number, _ protowire.Type, value []byte, scalar uint64) error {
+			switch n {
+			case 2:
+				hint = value
+			case 3:
+				progress = value
+			case 6:
+				cursor = scalar
+			}
+			return nil
+		}); err != nil || !bytes.Equal(hint, []byte{check.hint}) || !bytes.Equal(progress, []byte{check.progress}) || cursor != 1 {
+			t.Fatalf("opening hint=%x progress=%x cursor=%d err=%v", hint, progress, cursor, err)
+		}
 	}
-	if num, _ := readMessage(t, seatB); num != serverInitialData {
-		t.Fatalf("b got %d, want initial data", num)
-	}
+	hub.handleEngineEvent("dev-a", engineEvent{kind: frameProgress, battleID: a.BattleID, target: 1, progressID: 3, items: [][]byte{{10}}})
 	// Progress waits for both players to be ready.
-	hub.handleClient(seatA, clientMessage{kind: clientReady})
+	hub.handleClient(seatA, seatA.stream, clientMessage{kind: clientReady})
 	select {
 	case <-seatA.stream.outbox:
 		t.Fatal("game started before both players were ready")
 	default:
 	}
-	hub.handleClient(seatB, clientMessage{kind: clientReady})
+	hub.handleClient(seatB, seatB.stream, clientMessage{kind: clientReady})
 	if num, _ := readMessage(t, seatA); num != serverGameStart {
 		t.Fatalf("a got %d, want game start", num)
 	}
@@ -187,10 +221,33 @@ func TestBattleFlowWithAnEngine(t *testing.T) {
 		t.Fatalf("b got %d, want game start", num)
 	}
 
-	hub.handleClient(seatB, clientMessage{kind: clientDoAction, requirement: 7, actions: [][]byte{{1, 2}}})
+	hub.handleClient(seatB, seatB.stream, clientMessage{kind: clientDoAction, requirement: 7, actions: [][]byte{{1, 2}}})
 	action := <-frames
 	if action[0] != frameAction {
 		t.Fatalf("engine got %d, want an action", action[0])
+	}
+
+	hub.leave(seatA, seatA.stream)
+	if num, _ := readMessage(t, seatB); num != serverDisconnected {
+		t.Fatalf("opponent got %d, want disconnected", num)
+	}
+	missed := engineEvent{kind: frameProgress, battleID: a.BattleID, target: 1, progressID: 4, items: [][]byte{{12}}}
+	hub.handleEngineEvent("dev-a", missed)
+	if _, code := hub.join(a.AuthToken, clientResume, 2, newStreamConn()); code != loginInvalidatedBattle {
+		t.Fatalf("accepted an unknown progress cursor: %d", code)
+	}
+	resumed, code := hub.join(a.AuthToken, clientResume, 3, newStreamConn())
+	if code != loginOK || resumed != seatA {
+		t.Fatalf("resume at delivered cursor: code %d", code)
+	}
+	if num, _ := readMessage(t, seatA); num != serverLoginResult {
+		t.Fatalf("resumed client got %d before login result", num)
+	}
+	if replay := <-seatA.stream.outbox; !bytes.Equal(replay, gameProgress(missed)) {
+		t.Fatal("resume did not deliver the missing progress")
+	}
+	if num, _ := readMessage(t, seatB); num != serverReconnected {
+		t.Fatalf("opponent got %d, want reconnected", num)
 	}
 
 	hub.handleEngineEvent("dev-a", engineEvent{kind: frameFinished, battleID: a.BattleID, state: stateCompleted, winner: 2, record: []byte{5}})

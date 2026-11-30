@@ -4,7 +4,7 @@
 use super::device;
 use super::forms::{self, Choice, ChoiceState};
 use super::kit::{self, icon, pal, Colors, Kind};
-use super::pages::{accounts::AccountsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage};
+use super::pages::{accounts::AccountsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage, versus::VersusPage};
 use super::tasks::spawn_api_in;
 use crate::api::{AndroidDevice, Api, Bootstrap, ControlStatus, ManagedDevice, PreparationState};
 use crate::backend::{Installation, Preferences};
@@ -22,6 +22,7 @@ pub enum Route {
     Accounts,
     Packs,
     Traffic,
+    Versus,
     Logs,
     Settings,
 }
@@ -75,6 +76,7 @@ pub struct AppView {
     packs: Option<Entity<PacksPage>>,
     traffic: Option<(String, Entity<TrafficPage>)>,
     logs: Option<Entity<LogsPage>>,
+    versus: Option<Entity<VersusPage>>,
     settings: Option<Entity<SettingsPage>>,
     _tasks: Vec<Task<()>>,
     /// Displayed preparation progress, eased toward the server value.
@@ -127,6 +129,7 @@ impl AppView {
             packs: None,
             traffic: None,
             logs: None,
+            versus: None,
             settings: None,
             _tasks: Vec::new(),
             shown_progress: 0.0,
@@ -368,6 +371,7 @@ impl AppView {
             // Rebuilt on the next render, which loads them again.
             Route::Packs => self.packs = None,
             Route::Traffic => self.traffic = None,
+            Route::Versus => {}
             Route::Logs | Route::Settings => {}
         }
         cx.notify();
@@ -526,6 +530,9 @@ impl AppView {
         if let Some(logs) = &self.logs {
             logs.update(cx, |page, cx| page.set_active(route == Route::Logs, cx));
         }
+        if let Some(versus) = &self.versus {
+            versus.update(cx, |page, cx| page.set_active(route == Route::Versus, cx));
+        }
         cx.notify();
     }
 
@@ -630,6 +637,7 @@ impl AppView {
             .child(div().flex().flex_col().gap(px(4.)).p(px(12.))
                 .child(item(Route::Accounts, "accounts", t("app.accounts"), 0., cx))
                 .child(item(Route::Packs, "pack-studio", t("app.packStudio"), 0., cx))
+                .child(item(Route::Versus, "versus", t("app.versus"), 0., cx))
                 .child(item(Route::Traffic, "activity", t("app.traffic"), 0., cx))
                 .child(item(Route::Logs, "file-text", t("app.logs"), 0., cx))
                 .child(item(Route::Settings, "settings", t("app.settings"), 12., cx)))
@@ -859,6 +867,18 @@ impl AppView {
                 let (_, page) = self.traffic.as_ref().unwrap();
                 page.update(cx, |page, cx| page.set_server_running(running, cx));
                 page.clone().into_any_element()
+            }
+            Route::Versus => {
+                let profiles = self.data.as_ref().map(|data| data.players.clone()).unwrap_or_default();
+                let devices = self.available_devices();
+                if self.versus.is_none() {
+                    let api = self.api.clone();
+                    let (initial, found) = (profiles.clone(), devices.clone());
+                    self.versus = Some(cx.new(|cx| VersusPage::new(api, initial, found, window, cx)));
+                }
+                let page = self.versus.clone().unwrap();
+                page.update(cx, |page, _| page.set_context(profiles, devices));
+                page.into_any_element()
             }
             Route::Logs => {
                 if self.logs.is_none() {

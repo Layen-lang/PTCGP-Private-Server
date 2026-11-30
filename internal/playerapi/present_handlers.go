@@ -185,11 +185,16 @@ func (s startupPresentBoxServer) receiveOne(ctx context.Context, playerID, prese
 		return nil, nil, failure(store.ErrExpired)
 	}
 	if value.Award.Kind != "pack" {
-		item, err := view.item(ctx, value)
+		if _, err := view.item(ctx, value); err != nil {
+			return nil, nil, failure(err)
+		}
+		// Receiving can lower the award (the daily thanks ticket limit).
+		received, err := s.players.ReceivePresent(ctx, playerID, presentID)
 		if err != nil {
 			return nil, nil, failure(err)
 		}
-		if _, err := s.players.ReceivePresent(ctx, playerID, presentID); err != nil {
+		item, err := view.item(ctx, received)
+		if err != nil {
 			return nil, nil, failure(err)
 		}
 		return inventoryFromPresent(item), nil, nil

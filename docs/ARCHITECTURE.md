@@ -127,8 +127,24 @@ its serial's SHA-256 hash.
 
 The server implements a local subset of the client-facing REST and gRPC
 contracts. It is not official server code and it does not attempt to provide
-all online services. In particular, PvP matchmaking and the bidirectional
-`Battle/Connect` stream are not implemented.
+all online services.
+
+## Local PvP
+
+Battle rules exist only in the game's own engine, so the server does not
+compute them. In local mode the panel installs `native/pvp` (an ARM64
+library, embedded in `ptcgp-server.exe`) in place of the patched Yaha
+library, which stays next to it as `libptcgp_yaha.so` and keeps serving
+every Yaha export. Inside the game process the library drives the game's
+`LocalBattleServer` on the main thread and talks to the panel through
+`adb reverse tcp:47023`, one panel port per device.
+
+`internal/battle` is shared by every device of the panel: it pairs players
+(random, private, ranked, emblem events), runs each battle on one player's
+device, and serves the `lettuce.battle_server.Battle/Connect` stream next
+to the Player API. Ranked matches fall back to the season's bots, which the
+client plays itself. Official needs no extra step: rollback restores the
+original library and removes the engine port.
 
 Every release pins one game version, build hash, protocol fingerprint, and
 native-library patch. Exact checks are a safety boundary: unknown clients fail

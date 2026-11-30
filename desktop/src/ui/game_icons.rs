@@ -73,6 +73,7 @@ const GLYPHS: &[Glyph] = &[
     glyph("accounts", "boxes", "cmn_pict_player", Turn::None, 1.12),
     glyph("pack-studio", "circle-dot", "cmn_pict_pack", Turn::None, 1.12),
     glyph("battle", "shield", "cmn_pict_battle_off", Turn::None, 1.12),
+    glyph("versus", "swords", "cmn_pict_battle_on", Turn::None, 1.12),
     glyph("showcase", "image", "cmn_pict_social_collection", Turn::None, 1.12),
     glyph("items", "sparkles", "cmn_pict_item", Turn::None, 1.12),
 ];
@@ -120,20 +121,30 @@ fn sprite_file(glyph: &Glyph) -> Option<PathBuf> {
     Some(state.directory.as_ref()?.join(format!("{}.png", glyph.sprite)))
 }
 
+/// The data generation holding a sprite file (`generations/<key>/images/images/ui/icons`).
+fn generation(file: &Path) -> Option<&str> {
+    file.ancestors().nth(5)?.file_name()?.to_str()
+}
+
 /// Asset path of the icon `name`: the game pictogram when it is imported,
-/// otherwise the Lucide icon.
+/// otherwise the Lucide icon. Pictogram paths name their data generation:
+/// assets are cached by path, so a new preparation must not reuse an image
+/// loaded while the previous generation was being replaced.
 pub fn asset_path(name: &str) -> String {
     match find(name) {
-        Some(glyph) if sprite_file(glyph).is_some() => format!("game-icons/{name}.svg"),
-        Some(glyph) => format!("icons/{}.svg", glyph.fallback),
+        Some(glyph) => match sprite_file(glyph) {
+            Some(file) => format!("game-icons/{}/{name}.svg", generation(&file).unwrap_or("current")),
+            None => format!("icons/{}.svg", glyph.fallback),
+        },
         None => format!("icons/{name}.svg"),
     }
 }
 
-/// Loads `game-icons/<name>.svg`. Falls back to the Lucide icon when the
-/// sprite has disappeared since the path was chosen.
+/// Loads `game-icons/<generation>/<name>.svg`. Falls back to the Lucide icon
+/// when the sprite has disappeared since the path was chosen.
 pub fn load(path: &str) -> Option<Vec<u8>> {
-    let glyph = find(path.strip_prefix("game-icons/")?.strip_suffix(".svg")?)?;
+    let file = path.strip_prefix("game-icons/")?.strip_suffix(".svg")?;
+    let glyph = find(file.rsplit('/').next()?)?;
     match sprite_file(glyph).and_then(|file| std::fs::read(file).ok()).filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n")) {
         Some(png) => Some(wrap(&png, glyph).into_bytes()),
         None => {
@@ -196,5 +207,11 @@ mod tests {
         assert_eq!(asset_path("search"), "icons/search.svg");
         assert_eq!(asset_path("accounts"), "icons/boxes.svg");
         assert_eq!(asset_path("server"), "icons/server.svg");
+    }
+
+    #[test]
+    fn sprite_paths_name_their_generation() {
+        let file = Path::new("root/data/generations/abc123/images/images/ui/icons/cmn_pict_battle_on.png");
+        assert_eq!(generation(file), Some("abc123"));
     }
 }

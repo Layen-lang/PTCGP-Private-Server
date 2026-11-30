@@ -68244,7 +68244,7 @@
     "pack": 44,
     "playmats": 88,
     "system": 1142,
-    "ui-icons": 26,
+    "ui-icons": 27,
     "unclassified": 37
   },
   "missing": [],
@@ -117099,6 +117099,24 @@
         "top": 8
       },
       "output": "ui/icons/cmn_pict_battle_off.png",
+      "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe"
+    },
+    {
+      "blobs": [
+        "362d397dd313a203"
+      ],
+      "category": "ui-icons",
+      "crop": {
+        "x": 746,
+        "y": 796,
+        "width": 112,
+        "height": 112,
+        "canvasWidth": 128,
+        "canvasHeight": 128,
+        "left": 8,
+        "top": 8
+      },
+      "output": "ui/icons/cmn_pict_battle_on.png",
       "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe"
     },
     {

@@ -20,6 +20,111 @@ fn pack_slots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Vec<R
     Ok(raw.map(|packs| packs.into_iter().map(Option::unwrap_or_default).collect()))
 }
 
+/// Local PvP state (`GET /api/control/pvp`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpView {
+    pub available: bool,
+    pub settings: PvpSettings,
+    #[serde(deserialize_with = "null_default")]
+    pub engines: Vec<PvpEngine>,
+    #[serde(deserialize_with = "null_default")]
+    pub queue: Vec<PvpQueueEntry>,
+    #[serde(deserialize_with = "null_default")]
+    pub battles: Vec<PvpBattle>,
+    #[serde(deserialize_with = "null_default")]
+    pub history: Vec<PvpHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpSettings {
+    pub bots_enabled: bool,
+    pub bot_delay_seconds: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpEngine {
+    pub serial: String,
+    pub connected: bool,
+    pub version: String,
+    pub battles: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpQueueEntry {
+    pub deck: String,
+    pub player_id: String,
+    pub nickname: String,
+    pub mode: String,
+    pub device: String,
+    pub since: String,
+    pub matched: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpBattle {
+    pub battle_id: String,
+    pub mode: String,
+    #[serde(deserialize_with = "null_default")]
+    pub players: Vec<String>,
+    pub bot: bool,
+    pub engine: String,
+    pub running: bool,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpHistoryEntry {
+    pub started_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub decks: Vec<String>,
+    pub battle_id: String,
+    pub mode: String,
+    #[serde(deserialize_with = "null_default")]
+    pub players: Vec<String>,
+    pub winner: String,
+    pub bot: bool,
+    pub reason: String,
+    pub finished_at: String,
+}
+
+/// A profile's PvP progress (`/api/players/{id}/pvp`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlayerPvp {
+    pub season: Option<PvpSeason>,
+    #[serde(deserialize_with = "null_default")]
+    pub events: Vec<PvpEventProgress>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpSeason {
+    pub id: String,
+    pub open: bool,
+    pub points: i64,
+    pub wins: i64,
+    pub losses: i64,
+    pub streak: i64,
+    pub main_rank: i64,
+    pub sub_rank: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PvpEventProgress {
+    pub id: String,
+    pub name: String,
+    pub wins: i64,
+    pub battles: i64,
+    pub max_wins: i64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PreparationState {
@@ -466,6 +571,12 @@ impl Api {
     pub fn control_logs_export(&self) -> Result<String> {
         Ok(self.agent.get(&self.url("/api/control/logs/export")).call()?.into_string()?)
     }
+    pub fn pvp(&self) -> Result<PvpView> { self.json("GET", "/api/control/pvp", None, Csrf::None) }
+    pub fn save_pvp_settings(&self, settings: &PvpSettings) -> Result<PvpSettings> {
+        self.json("PUT", "/api/control/pvp/settings", Some(serde_json::to_value(settings)?), Csrf::Control)
+    }
+    pub fn player_pvp(&self, id: &str) -> Result<PlayerPvp> { self.admin("GET", &format!("/api/players/{id}/pvp"), None) }
+    pub fn update_player_pvp(&self, id: &str, input: Value) -> Result<PlayerPvp> { self.admin("PUT", &format!("/api/players/{id}/pvp"), Some(input)) }
     pub fn devices(&self) -> Result<Vec<AndroidDevice>> { self.json("GET", "/api/control/devices", None, Csrf::None) }
     pub fn prepare(&self, serial: &str) -> Result<Value> { self.json("POST", "/api/control/prepare", Some(serde_json::json!({ "serial": serial })), Csrf::Control) }
     pub fn select_device(&self, serial: &str) -> Result<ControlStatus> { self.json("POST", "/api/control/device", Some(serde_json::json!({ "serial": serial })), Csrf::Control) }

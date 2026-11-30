@@ -1,12 +1,72 @@
 package playerapi
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
+	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/testfixture"
 )
+
+// Exercise the registered RPC so a regression to the empty compatibility response is caught.
+func TestRankedMenuSeasonResult(t *testing.T) {
+	root := testfixture.MasterData(t)
+	tables := map[string]string{
+		"Schedule": `[{"ScheduleID":"closed","OpenAt":[{"$ext":-1,"$data":"00000001"}],"CloseAt":[{"$ext":-1,"$data":"00000002"}]},
+			{"ScheduleID":"open","OpenAt":[{"$ext":-1,"$data":"00000003"}],"IsNoClose":true}]`,
+		"PvpRankMatchSeason": `[{"SeasonID":"previous","ScheduleID":"closed","ResultScheduleID":"open"},
+			{"SeasonID":"current","ScheduleID":"open"}]`,
+		"PvpRankMatchSeasonRank": `[{"RankMatchSeasonRankID":"P1","SeasonID":"previous","MainRank":1,"SubRank":1},{"SeasonID":"current","MainRank":1,"SubRank":1}]`,
+		"RankMatchBattleRewards": `[{"SeasonRankID":"P1","RewardIDs":["RW_TICKETS"],"RankingMax":0},{"SeasonRankID":"P1","RewardIDs":["RW_RANKED"],"RankingMax":1000}]`,
+		"PvpBattleReward":        `[{"RewardID":"RW_TICKETS","ItemType":7,"ItemID":"SHOPTICKET","Amount":3,"ProbabilityPerMil":1000}]`,
+	}
+	for _, name := range []string{"RentalDeckV2", "PvpBotDeck", "RentalDeckCard", "RentalDeckV2Card", "PvpBotDeckCard",
+		"PvpBotGroupDeck", "PvpRankMatchWinBonus", "EmblemEventStep", "PvpEmblemEventBattle", "PvpCasualBattle", "PvpRankMatchBattleSetting"} {
+		tables[name] = "[]"
+	}
+	for name, rows := range tables {
+		if err := os.WriteFile(filepath.Join(root, "fr_FR", name+".json"), []byte(rows), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PTCGP_TEST_MASTER_DATA", root)
+	ctx, players, id, conn, closeServer := newTutorialTestServer(t)
+	defer closeServer()
+	client := api.NewPvpRankClient(conn)
+	read := func(wantJoined bool, wantPoints int64, wantTickets uint64) {
+		t.Helper()
+		got, err := client.GetSeasonResultV1(ctx, &api.PvpRankGetSeasonResultV1_Types_Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := got.GetProfile()
+		if p.GetSeasonId() != "previous" || p.GetMainRank() != 1 || p.GetPoint() != wantPoints ||
+			got.GetIsJoined() != wantJoined || got.GetItemAcquisitionResult().GetItemState() == nil {
+			t.Fatalf("unexpected season result: %v", got)
+		}
+		var tickets uint64
+		for _, currency := range got.GetItemAcquisitionResult().GetAcquiredItems().GetCurrencies() {
+			tickets += currency.GetAmount()
+		}
+		if tickets != wantTickets {
+			t.Fatalf("season reward tickets = %d, want %d", tickets, wantTickets)
+		}
+	}
+	if err := players.SavePvpRank(ctx, store.PvpRankState{PlayerID: id, SeasonID: "current", Points: 99, Wins: 4}); err != nil {
+		t.Fatal(err)
+	}
+	read(false, 0, 0)
+	if err := players.SavePvpRank(ctx, store.PvpRankState{PlayerID: id, SeasonID: "previous", Points: 12, Wins: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// The final rank's rewards are granted once.
+	read(true, 12, 3)
+	read(true, 12, 0)
+}
 
 func testSeason() catalog.RankSeason {
 	return catalog.RankSeason{ID: "S", Ranks: []catalog.SeasonRank{

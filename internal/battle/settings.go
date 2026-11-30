@@ -38,8 +38,8 @@ func (h *Hub) Settings() Settings {
 // LoadSettings applies the settings saved at path; a missing file keeps the defaults.
 func (h *Hub) LoadSettings(path string) error {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.settingsPath = path
-	h.mu.Unlock()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -54,7 +54,7 @@ func (h *Hub) LoadSettings(path string) error {
 	if settings.Validate() != nil {
 		return nil
 	}
-	h.apply(settings)
+	h.applySettingsLocked(settings)
 	return nil
 }
 
@@ -63,11 +63,11 @@ func (h *Hub) SaveSettings(settings Settings) error {
 	if err := settings.Validate(); err != nil {
 		return err
 	}
-	h.apply(settings)
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	path := h.settingsPath
-	h.mu.Unlock()
 	if path == "" {
+		h.applySettingsLocked(settings)
 		return nil
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
@@ -81,12 +81,14 @@ func (h *Hub) SaveSettings(settings Settings) error {
 	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	h.applySettingsLocked(settings)
+	return nil
 }
 
-func (h *Hub) apply(settings Settings) {
-	h.Configure(func(options *Options) {
-		options.BotsEnabled = settings.BotsEnabled
-		options.BotDelay = time.Duration(settings.BotDelaySeconds) * time.Second
-	})
+func (h *Hub) applySettingsLocked(settings Settings) {
+	h.options.BotsEnabled = settings.BotsEnabled
+	h.options.BotDelay = time.Duration(settings.BotDelaySeconds) * time.Second
 }

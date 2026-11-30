@@ -2,6 +2,7 @@ package playerapi
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestShopPacksAndBonusesArriveInThePresentBoxAndOpen(t *testing.T) {
 	}
 }
 
-func TestThanksAreMessageOnlyPresentsWithTheirSender(t *testing.T) {
+func TestThanksGiveAShopTicketWithinTheDailyLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -126,11 +127,58 @@ func TestThanksAreMessageOnlyPresentsWithTheirSender(t *testing.T) {
 		t.Fatalf("present list = %v, %v", listed, err)
 	}
 	thanks := listed.GetPresents()[0]
-	if !thanks.GetIsEmpty() || thanks.GetPresentRoute() != presentpb.PresentItem_Types_PRESENT_ROUTE_FEED_GET_CHALLENGE_THANK || thanks.GetSender().GetNickname() != "Pierre" || thanks.GetSender().GetPlayerId() != sender.ID {
+	if thanks.GetIsEmpty() || thanks.GetCurrency().GetAmount() != 1 || thanks.GetCurrency().GetType() != 3 || thanks.GetPresentRoute() != presentpb.PresentItem_Types_PRESENT_ROUTE_FEED_GET_CHALLENGE_THANK || thanks.GetSender().GetNickname() != "Pierre" || thanks.GetSender().GetPlayerId() != sender.ID {
 		t.Fatalf("thanks present = %v", thanks)
 	}
 	received, err := box.ReceiveV1(targetCtx, &api.PresentBoxReceiveV1_Types_Request{PresentId: thanks.GetPresentId()})
-	if err != nil || !received.GetResult().GetIsSuccesse() {
+	if err != nil || !received.GetResult().GetIsSuccesse() || len(received.GetResult().GetItemAcquisitionResult().GetAcquiredItems().GetCurrencies()) != 1 {
 		t.Fatalf("receive thanks = %v, %v", received, err)
+	}
+	// Five more thanks the same day: only four tickets remain for today.
+	for index := range 5 {
+		other, err := players.Create(ctx, player.CreateInput{DisplayName: fmt.Sprintf("Fan %d", index), Language: "fr_FR", Country: "FR", Level: 1, TutorialComplete: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := players.SendThankReward(ctx, other.ID, target.ID, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err = box.ListV1(targetCtx, &api.PresentBoxListV1_Types_Request{})
+	if err != nil || len(listed.GetPresents()) != 5 {
+		t.Fatalf("present list = %v, %v", listed, err)
+	}
+	var ids []string
+	for _, present := range listed.GetPresents() {
+		ids = append(ids, present.GetPresentId())
+	}
+	all, err := box.ReceiveV1(targetCtx, &api.PresentBoxReceiveV1_Types_Request{PresentIds: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := 0
+	for _, result := range all.GetResults() {
+		if !result.GetIsSuccesse() {
+			t.Fatalf("thanks receipt failed: %v", result)
+		}
+		if len(result.GetItemAcquisitionResult().GetAcquiredItems().GetCurrencies()) == 0 {
+			empty++
+		}
+	}
+	if empty != 1 {
+		t.Fatalf("thanks past the daily limit = %d, want 1", empty)
+	}
+	profile, err := players.Profile(ctx, target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tickets int64
+	for _, currency := range profile.Currencies {
+		if currency.Definition.ID == "SHOPTICKET" {
+			tickets = currency.Quantity
+		}
+	}
+	if tickets != 5 {
+		t.Fatalf("shop tickets = %d, want 5", tickets)
 	}
 }

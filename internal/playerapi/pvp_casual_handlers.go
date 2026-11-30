@@ -190,10 +190,11 @@ func (s pvpCasualServer) FinishBattleV1(ctx context.Context, request *api.PvpCas
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.pvp.settle(ctx, info); err != nil {
+	granted, _, _, err := s.pvp.settleBattle(ctx, info)
+	if err != nil {
 		return nil, err
 	}
-	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID)
+	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID, granted)
 	if err != nil {
 		return nil, err
 	}

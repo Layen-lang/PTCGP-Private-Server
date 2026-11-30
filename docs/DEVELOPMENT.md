@@ -7,7 +7,8 @@ This page covers the source workflow. For the component model first, read
 
 - Go 1.25.5 or a later compatible Go 1.25 release.
 - Rust with the `x86_64-unknown-linux-musl` and
-  `aarch64-unknown-linux-musl` targets for the importer and Android readers.
+  `aarch64-unknown-linux-musl` targets for the importer and Android readers,
+  and `aarch64-linux-android` for the PvP engine library (no NDK needed).
 - ADB available on `PATH`.
 - Windows for launcher, system-tray, and Android integration testing.
 - A compatible rooted Android emulator or physical phone for end-to-end tests.
@@ -17,8 +18,12 @@ This page covers the source workflow. For the component model first, read
 Install the Rust cross-compilation targets:
 
 ```powershell
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-linux-android
 ```
+
+`native/pvp/build.ps1` builds the PvP engine library into
+`internal/battle/loader/`, where the server embeds it. A server built without
+it runs local mode normally but reports local PvP as unavailable.
 
 Go and Cargo dependencies are downloaded by their build commands.
 

@@ -109,16 +109,18 @@ func (s pvpEventServer) FinishBattleV1(ctx context.Context, request *api.PvpEven
 	if err != nil {
 		return nil, err
 	}
-	added, err := s.pvp.settle(ctx, info)
+	granted, dropped, added, err := s.pvp.settleBattle(ctx, info)
 	if err != nil {
 		return nil, err
 	}
 	if added && info.Key != "" {
-		if err := s.pvp.progressEmblem(ctx, info); err != nil {
+		steps, err := s.pvp.progressEmblem(ctx, info)
+		if err != nil {
 			return nil, err
 		}
+		granted = append(granted, steps...)
 	}
-	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID)
+	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID, granted)
 	if err != nil {
 		return nil, err
 	}
@@ -127,18 +129,20 @@ func (s pvpEventServer) FinishBattleV1(ctx context.Context, request *api.PvpEven
 		Result:                pvppb.PvPResult(info.Result),
 		OpponentDeck:          s.pvp.opponentDeck(ctx, info.Opponent),
 		OpponentRentalDeckId:  info.Opponent.Deck.RentalDeckID,
+		DroppedRewardIds:      dropped,
 	}, nil
 }
 
-// progressEmblem counts the battle and grants the emblems of newly reached steps.
-func (s *pvpService) progressEmblem(ctx context.Context, info battle.FinishInfo) error {
+// progressEmblem counts the battle and grants, once each, the emblem and
+// rewards of every step reached. It returns what it granted.
+func (s *pvpService) progressEmblem(ctx context.Context, info battle.FinishInfo) ([]store.ShopInventoryChange, error) {
 	event, err := s.emblemEvent(info.Key)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	state, err := s.players.PvpEmblem(ctx, info.Self.PlayerID, event.ID)
 	if err != nil {
-		return status.Error(codes.Internal, "emblem event progress unavailable")
+		return nil, status.Error(codes.Internal, "emblem event progress unavailable")
 	}
 	before := state.Wins
 	state.Battles++
@@ -146,20 +150,38 @@ func (s *pvpService) progressEmblem(ctx context.Context, info battle.FinishInfo)
 		state.Wins++
 	}
 	if err := s.players.SavePvpEmblem(ctx, state); err != nil {
-		return status.Error(codes.Internal, "cannot save emblem event progress")
+		return nil, status.Error(codes.Internal, "cannot save emblem event progress")
 	}
-	grants := map[string]int64{}
+	var granted []store.ShopInventoryChange
 	for _, step := range event.Steps {
-		if step.EmblemItemID != "" && step.Threshold > before && step.Threshold <= state.Wins {
-			grants[step.EmblemItemID] = 1
+		if step.Threshold <= 0 || step.Threshold > state.Wins {
+			continue
+		}
+		var rewards []store.ShopInventoryChange
+		if step.Threshold > before {
+			// Emblems of steps reached earlier were already granted.
+			if rewards, err = s.players.DecorationChange(step.EmblemItemID); err != nil {
+				return nil, status.Error(codes.Internal, "cannot resolve the event emblem")
+			}
+		}
+		items, _, err := s.players.PvpRewards(step.RewardIDs, false)
+		if err != nil {
+			return nil, status.Error(codes.Internal, "cannot resolve the event step rewards")
+		}
+		rewards = append(rewards, items...)
+		if len(rewards) == 0 {
+			continue
+		}
+		// Steps are claimed by ID, so an edited win count never grants twice.
+		claimed, err := s.players.ClaimPvpRewards(ctx, info.Self.PlayerID, "event:"+event.ID+":"+step.ID, rewards)
+		if err != nil {
+			return nil, status.Error(codes.Internal, "cannot grant the event step rewards")
+		}
+		if claimed {
+			granted = append(granted, rewards...)
 		}
 	}
-	if len(grants) > 0 {
-		if err := s.players.Apply(ctx, info.Self.PlayerID, player.Change{ProfileDecorations: grants}); err != nil {
-			return status.Error(codes.Internal, "cannot grant the event emblem")
-		}
-	}
-	return nil
+	return granted, nil
 }
 
 func (s pvpEventServer) GetEmblemProfileV1(ctx context.Context, request *api.PvpEventGetEmblemProfileV1_Types_Request) (*api.PvpEventGetEmblemProfileV1_Types_Response, error) {

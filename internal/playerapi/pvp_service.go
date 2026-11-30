@@ -109,7 +109,11 @@ func battleDeck(deck store.Deck) battle.Deck {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	result := battle.Deck{Energies: deck.EnergyTypes, ShieldID: deck.ShieldID, PlayMatID: deck.PlayMatID, CoinID: deck.CoinSkinID, MyDeckID: deck.ID}
+	result := battle.Deck{
+		Name: deck.Name, MyDeckID: deck.ID, Energies: deck.EnergyTypes,
+		ShieldID: deck.ShieldID, PlayMatID: deck.PlayMatID, CoinID: deck.CoinSkinID,
+		CaseType: deck.CaseType, PublicSetting: deck.PublicSetting, DisplayOrder: deck.DisplayOrder, MainCards: deck.MainCards,
+	}
 	for _, id := range ids {
 		for count := int64(0); count < deck.Cards[id]; count++ {
 			result.Cards = append(result.Cards, id)
@@ -125,7 +129,7 @@ func (s *pvpService) pickBot(player battle.Player) (battle.Bot, bool) {
 		return battle.Bot{}, false
 	}
 	var candidates []string
-	if season, ok := data.ActiveSeason(s.now()); ok {
+	if season, ok := data.CurrentSeason(s.now()); ok {
 		candidates = data.BotGroups[season.BotGroupID]
 	}
 	if len(candidates) == 0 {
@@ -198,9 +202,49 @@ func (s *pvpService) useRentalDeck(ctx context.Context, self battle.Player) (int
 	return used, nil
 }
 
-// settle records a finished battle once per player and reports whether it
-// was new, so a repeated FinishBattle never grants its rewards twice.
-func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo) (bool, error) {
+// battleRewards are what a won battle grants: the mode's experience (none
+// for private matches) and, in an emblem event, the event's possible drops.
+// A loss or a draw grants nothing.
+func (s *pvpService) battleRewards(info battle.FinishInfo) ([]store.ShopInventoryChange, []string, error) {
+	if info.Result != battle.ResultWin {
+		return nil, nil, nil
+	}
+	data, err := s.players.PvpData()
+	if err != nil {
+		return nil, nil, status.Error(codes.Internal, "PvP master data unavailable")
+	}
+	var exp int64
+	var drops []string
+	switch info.Mode {
+	case battle.ModeCasualRandom:
+		exp = data.CasualExp[casualTypeRandom]
+	case battle.ModeCasualPrivate:
+		exp = data.CasualExp[casualTypePrivate]
+	case battle.ModeRank:
+		exp = data.RankExp
+	case battle.ModeEvent:
+		if event, err := s.emblemEvent(info.Key); err == nil {
+			exp, drops = event.ExpReward, event.DropRewardIDs
+		}
+	}
+	rewards := player.ExpChange(exp)
+	dropped, droppedIDs, err := s.players.PvpRewards(drops, true)
+	if err != nil {
+		return nil, nil, status.Error(codes.Internal, "cannot resolve versus rewards")
+	}
+	return append(rewards, dropped...), droppedIDs, nil
+}
+
+// PvpCasualBattle.json types: random matches give experience, private ones none.
+const (
+	casualTypeRandom  int32 = 1
+	casualTypePrivate int32 = 2
+)
+
+// settle records a finished battle once per player with its rewards and
+// reports whether it was new, so a repeated FinishBattle never grants its
+// rewards twice.
+func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo, rewards []store.ShopInventoryChange) (bool, error) {
 	if info.BattleID == "" {
 		return false, nil
 	}
@@ -212,7 +256,7 @@ func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo) (bool, 
 			opponent = data.BotDecks[info.Bot.DeckID].Name
 		}
 	}
-	added, err := s.players.AddPvpRecord(ctx, store.PvpRecord{PlayerID: info.Self.PlayerID, Mode: info.Mode.String(), BattleID: info.BattleID, OpponentID: opponentID, OpponentName: opponent, Result: int32(info.Result)})
+	added, err := s.players.AddPvpRecord(ctx, store.PvpRecord{PlayerID: info.Self.PlayerID, Mode: info.Mode.String(), BattleID: info.BattleID, OpponentID: opponentID, OpponentName: opponent, Result: int32(info.Result)}, rewards)
 	if err != nil {
 		return false, status.Error(codes.Internal, "cannot record the battle")
 	}
@@ -228,13 +272,26 @@ func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo) (bool, 
 	return added, nil
 }
 
-// acquisition returns the player's resources after a battle.
-func (s *pvpService) acquisition(ctx context.Context, playerID string) (*itemacquisition.ItemAcquisitionResult, error) {
+// acquisition reports what a battle granted and the player's resources.
+func (s *pvpService) acquisition(ctx context.Context, playerID string, granted []store.ShopInventoryChange) (*itemacquisition.ItemAcquisitionResult, error) {
 	profile, err := s.players.Profile(ctx, playerID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "local profile unavailable")
 	}
-	return emptyItemAcquisitionResult(profile), nil
+	return acquisitionFromChanges(profile, granted, s.players.Catalog()), nil
+}
+
+// settleBattle settles a battle once and returns what it granted.
+func (s *pvpService) settleBattle(ctx context.Context, info battle.FinishInfo) ([]store.ShopInventoryChange, []string, bool, error) {
+	rewards, dropped, err := s.battleRewards(info)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	added, err := s.settle(ctx, info, rewards)
+	if err != nil || !added {
+		return nil, nil, added, err
+	}
+	return rewards, dropped, true, nil
 }
 
 // records returns a player's recent battles of a mode for the history lists.
@@ -269,15 +326,23 @@ func (s *pvpService) opponentDeck(ctx context.Context, opponent battle.Player) *
 	if profile, err := s.players.Profile(ctx, opponent.PlayerID); err == nil {
 		lang = languageForProfile(profile)
 	}
-	deck := store.Deck{ID: opponent.Deck.MyDeckID, Cards: map[string]int64{}, EnergyTypes: opponent.Deck.Energies, ShieldID: opponent.Deck.ShieldID, PlayMatID: opponent.Deck.PlayMatID, CoinSkinID: opponent.Deck.CoinID, MainCards: map[string]int32{}}
+	used := opponent.Deck
+	deck := store.Deck{
+		ID: used.MyDeckID, Name: used.Name, Cards: map[string]int64{}, EnergyTypes: used.Energies,
+		ShieldID: used.ShieldID, PlayMatID: used.PlayMatID, CoinSkinID: used.CoinID,
+		CaseType: used.CaseType, PublicSetting: used.PublicSetting, DisplayOrder: used.DisplayOrder, MainCards: used.MainCards,
+	}
 	for _, card := range opponent.Deck.Cards {
 		deck.Cards[card]++
 	}
 	return protoDeck(deck, s.players.Catalog(), lang)
 }
 
+// Device listeners have separate gRPC servers, but all play in the same local rooms.
+var localRoomRules = newPrivateMatchRules()
+
 func registerPvpServers(server grpc.ServiceRegistrar, service *pvpService) {
-	api.RegisterPvpCasualServer(server, pvpCasualServer{rules: newPrivateMatchRules(), pvp: service})
+	api.RegisterPvpCasualServer(server, pvpCasualServer{rules: localRoomRules, pvp: service})
 	api.RegisterPvpRankServer(server, pvpRankServer{pvp: service})
 	api.RegisterPvpEventServer(server, pvpEventServer{pvp: service})
 }

@@ -337,3 +337,41 @@ func TestActionInterruptsAStatusCheckInProgress(t *testing.T) {
 		t.Fatalf("interrupted status = %d %s", status.Code, status.Body.String())
 	}
 }
+
+// An emulator restart drops the hosts mount while the saved mode stays
+// local; launching an account must set local mode up again.
+func TestEnsureLocalReappliesRoutingLostOnRestart(t *testing.T) {
+	runner := &fakeRunner{status: Status{Mode: "local", Server: ServerStatus{Running: true}, Android: AndroidStatus{Connected: true, Routing: "officiel"}}}
+	handler := newHandler(t, runner, &url.URL{Scheme: "http", Host: "127.0.0.1:1"})
+	if err := handler.ensureLocal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.actions) != 1 || runner.actions[0] != string(ActionLocal) {
+		t.Fatalf("actions = %v, want local", runner.actions)
+	}
+	runner.actions = nil
+	runner.status.Android.Routing = "local"
+	if err := handler.ensureLocal(context.Background()); err != nil || len(runner.actions) != 0 {
+		t.Fatalf("applied routing should not be redone: %v %v", runner.actions, err)
+	}
+}
+
+type staleLoaderRunner struct {
+	fakeRunner
+	stale bool
+}
+
+func (s *staleLoaderRunner) PvpLoaderStale(context.Context) bool { return s.stale }
+
+// A device still running an older PvP engine host gets local mode again so
+// the game loads the panel's current library.
+func TestEnsureLocalReinstallsAStalePvpEngine(t *testing.T) {
+	runner := &staleLoaderRunner{fakeRunner: fakeRunner{status: Status{Mode: "local", Server: ServerStatus{Running: true}, Android: AndroidStatus{Connected: true, Routing: "local"}}}, stale: true}
+	handler := newHandler(t, runner, &url.URL{Scheme: "http", Host: "127.0.0.1:1"})
+	if err := handler.ensureLocal(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.actions) != 1 || runner.actions[0] != string(ActionLocal) {
+		t.Fatalf("actions = %v, want local", runner.actions)
+	}
+}

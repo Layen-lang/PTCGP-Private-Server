@@ -6,6 +6,30 @@ revision for that game version.
 
 ## Unreleased
 
+### Added
+
+- Local PvP between devices in local mode: random and private matches,
+  ranked matches with season points (and the season's bots when nobody else
+  is waiting), and emblem events with their emblems. Battles run on the
+  game's own engine, hosted on one player's device by a small library the
+  panel installs in local mode and removes when switching to Official.
+- The desktop Versus page shows local matchmaking, device hosts, active
+  battles and recent results. It includes ranked bot settings, a practice
+  opponent for random and private matches, and a profile editor for ranked
+  points and emblem event wins.
+- Versus rewards from the game data: experience for won random, ranked and
+  event battles (private matches give none), event drops such as the Special
+  Battle pack, event step rewards, and each season's final-rank rewards and
+  emblem when its results are announced.
+
+### Fixed
+
+- Opening Ranked during a season result announcement now returns the announced
+  season's profile, including for players who did not participate.
+- Thanks and reactions now give their target a Shop Ticket, up to five per
+  day as in the game; later ones are received empty. Senders are no longer
+  limited to five thanks a day.
+
 ## [1.8.1.4] - 2026-11-29
 
 ### Added

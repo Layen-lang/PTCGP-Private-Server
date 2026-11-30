@@ -167,6 +167,20 @@ func (s *Store) ReceivePresent(ctx context.Context, playerID, presentID string) 
 	if !value.ExpiresAt.IsZero() && !now.Before(value.ExpiresAt) {
 		return Present{}, fmt.Errorf("%w: present expired", ErrExpired)
 	}
+	if isThankRewardRoute(value.Route) && value.Award.Amount > 0 {
+		// Past the daily limit, a thanks is received without its ticket.
+		var received int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(award_amount),0) FROM player_presents WHERE player_id=? AND received_at>=? AND award_kind=? AND award_id=? AND route IN (?,?,?,?,?)`,
+			append([]any{playerID, gameDayStart(now).Unix(), value.Award.Kind, value.Award.ID}, thankRewardRoutes...)...).Scan(&received); err != nil {
+			return Present{}, err
+		}
+		if remaining := dailyThankRewardLimit - received; remaining < value.Award.Amount {
+			value.Award.Amount = max(remaining, 0)
+			if _, err := tx.ExecContext(ctx, `UPDATE player_presents SET award_amount=? WHERE player_id=? AND present_id=?`, value.Award.Amount, playerID, presentID); err != nil {
+				return Present{}, err
+			}
+		}
+	}
 	if err := addPresentAward(ctx, tx, playerID, value.Award, now); err != nil {
 		return Present{}, err
 	}

@@ -28,16 +28,8 @@ func (s *pvpService) season() (catalog.RankSeason, error) {
 	if err != nil {
 		return catalog.RankSeason{}, status.Error(codes.Internal, "PvP master data unavailable")
 	}
-	if season, ok := data.ActiveSeason(s.now()); ok {
+	if season, ok := data.CurrentSeason(s.now()); ok {
 		return season, nil
-	}
-	for i := len(data.Seasons) - 1; i >= 0; i-- {
-		if !s.now().Before(data.Seasons[i].OpenAt) {
-			return data.Seasons[i], nil
-		}
-	}
-	if len(data.Seasons) > 0 {
-		return data.Seasons[0], nil
 	}
 	return catalog.RankSeason{}, status.Error(codes.FailedPrecondition, "no ranked season in master data")
 }
@@ -104,24 +96,24 @@ func applyRank(state *store.PvpRankState, season catalog.RankSeason, result batt
 }
 
 // settleRank records the battle and, the first time, moves the points.
-func (s *pvpService) settleRank(ctx context.Context, info battle.FinishInfo) (*pvppb.RankPointShift, error) {
+func (s *pvpService) settleRank(ctx context.Context, info battle.FinishInfo) (*pvppb.RankPointShift, []store.ShopInventoryChange, error) {
 	state, season, err := s.rankState(ctx, info.Self.PlayerID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	added, err := s.settle(ctx, info)
+	granted, _, added, err := s.settleBattle(ctx, info)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !added {
 		rank := season.Rank(state.Points)
-		return &pvppb.RankPointShift{PointBefore: state.Points, PointAfter: state.Points, MainRankBefore: pvppb.MainRankType(rank.MainRank), SubRankBefore: pvppb.SubRankType(rank.SubRank), MainRankAfter: pvppb.MainRankType(rank.MainRank), SubRankAfter: pvppb.SubRankType(rank.SubRank)}, nil
+		return &pvppb.RankPointShift{PointBefore: state.Points, PointAfter: state.Points, MainRankBefore: pvppb.MainRankType(rank.MainRank), SubRankBefore: pvppb.SubRankType(rank.SubRank), MainRankAfter: pvppb.MainRankType(rank.MainRank), SubRankAfter: pvppb.SubRankType(rank.SubRank)}, nil, nil
 	}
 	shift := applyRank(&state, season, info.Result)
 	if err := s.players.SavePvpRank(ctx, state); err != nil {
-		return nil, status.Error(codes.Internal, "cannot save ranked progress")
+		return nil, nil, status.Error(codes.Internal, "cannot save ranked progress")
 	}
-	return shift, nil
+	return shift, granted, nil
 }
 
 func (s pvpRankServer) RequestMatchingV1(ctx context.Context, request *api.PvpRankRequestMatchingV1_Types_Request) (*api.PvpRankRequestMatchingV1_Types_Response, error) {
@@ -182,11 +174,11 @@ func (s pvpRankServer) FinishBattleV1(ctx context.Context, request *api.PvpRankF
 	if err != nil {
 		return nil, err
 	}
-	shift, err := s.pvp.settleRank(ctx, info)
+	shift, granted, err := s.pvp.settleRank(ctx, info)
 	if err != nil {
 		return nil, err
 	}
-	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID)
+	acquisition, err := s.pvp.acquisition(ctx, info.Self.PlayerID, granted)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +198,7 @@ func (s pvpRankServer) DeclareLossV1(ctx context.Context, _ *api.PvpRankDeclareL
 	if err != nil {
 		return nil, err
 	}
-	shift, err := s.pvp.settleRank(ctx, info)
+	shift, _, err := s.pvp.settleRank(ctx, info)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +219,68 @@ func (s pvpRankServer) GetCurrentSeasonProfileV1(ctx context.Context, _ *api.Pvp
 		CurrentWinningStreak: state.Streak,
 		IsFirstTime:          state.Wins+state.Losses == 0,
 		RankingUnavailable:   true,
+	}, nil
+}
+
+// seasonRewards grants, once per season, the rewards and emblem of the final
+// rank of a player who took part in it. It returns what it granted.
+func (s *pvpService) seasonRewards(ctx context.Context, state store.PvpRankState, season catalog.RankSeason) ([]store.ShopInventoryChange, error) {
+	if state.UpdatedAt.IsZero() {
+		return nil, nil
+	}
+	rank := season.Rank(state.Points)
+	rewards, _, err := s.players.PvpRewards(rank.RewardIDs, false)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot resolve the season rewards")
+	}
+	emblem, err := s.players.DecorationChange(rank.EmblemID)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot resolve the season emblem")
+	}
+	rewards = append(rewards, emblem...)
+	if len(rewards) == 0 {
+		return nil, nil
+	}
+	claimed, err := s.players.ClaimPvpRewards(ctx, state.PlayerID, "season:"+season.ID, rewards)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot grant the season rewards")
+	}
+	if !claimed {
+		return nil, nil
+	}
+	return rewards, nil
+}
+
+// GetSeasonResultV1 is requested when opening Ranked during a result announcement.
+func (s pvpRankServer) GetSeasonResultV1(ctx context.Context, _ *api.PvpRankGetSeasonResultV1_Types_Request) (*api.PvpRankGetSeasonResultV1_Types_Response, error) {
+	current, err := currentPlayer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, err := s.pvp.players.PvpData()
+	if err != nil {
+		return nil, status.Error(codes.Internal, "PvP master data unavailable")
+	}
+	season, ok := data.ResultSeason(s.pvp.now())
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, "no ranked season results are open")
+	}
+	state, err := s.pvp.players.PvpRank(ctx, current.ID, season.ID)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "ranked progress unavailable")
+	}
+	granted, err := s.pvp.seasonRewards(ctx, state, season)
+	if err != nil {
+		return nil, err
+	}
+	acquisition, err := s.pvp.acquisition(ctx, current.ID, granted)
+	if err != nil {
+		return nil, err
+	}
+	return &api.PvpRankGetSeasonResultV1_Types_Response{
+		Profile:               seasonProfile(state, season),
+		ItemAcquisitionResult: acquisition,
+		IsJoined:              !state.UpdatedAt.IsZero(),
 	}, nil
 }
 

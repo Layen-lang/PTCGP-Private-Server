@@ -254,7 +254,7 @@ struct Battle {
     server: Ptr,
     hub: Ptr,
     cancellation: Ptr,
-    pins: Vec<u32>,
+    pins: Vec<il2cpp::GcHandle>,
     finished: bool,
 }
 

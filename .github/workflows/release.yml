@@ -85,6 +85,14 @@ jobs:
           cargo build --release --manifest-path desktop/Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "Desktop build failed" }
 
+      - name: Build the PvP engine library
+        shell: pwsh
+        run: |
+          # Embedded by the server (internal/battle/loader); without it,
+          # local mode works but local PvP is unavailable.
+          rustup target add aarch64-linux-android
+          ./native/pvp/build.ps1
+
       - name: Build Windows executables
         shell: pwsh
         run: |

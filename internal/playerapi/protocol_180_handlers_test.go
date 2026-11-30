@@ -12,9 +12,37 @@ import (
 	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/testfixture"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+type pvpDeviceServices struct{ casual api.PvpCasualServer }
+
+func (d *pvpDeviceServices) RegisterService(_ *grpc.ServiceDesc, service any) {
+	if casual, ok := service.(api.PvpCasualServer); ok {
+		d.casual = casual
+	}
+}
+
+func TestPrivateRuleIsVisibleOnAnotherDeviceListener(t *testing.T) {
+	var first, second pvpDeviceServices
+	registerPvpServers(&first, &pvpService{})
+	registerPvpServers(&second, &pvpService{})
+	host := context.WithValue(context.Background(), playerContextKey{}, store.Player{ID: "host"})
+	guest := context.WithValue(context.Background(), playerContextKey{}, store.Player{ID: "guest"})
+	rule := api.DeckTypeRestriction_DECK_TYPE_RESTRICTION_MY_DECK_ONLY
+	_, err := first.casual.SetupPrivateMatchRuleV1(host, &api.PvpCasualSetupPrivateMatchRuleV1_Types_Request{
+		Password: "room", RuleSetting: &api.PrivateMatchRuleSetting{DeckTypeRestriction: rule},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := second.casual.GetPrivateMatchRuleV1(guest, &api.PvpCasualGetPrivateMatchRuleV1_Types_Request{Password: "room"})
+	if err != nil || got.GetRuleSetting().GetDeckTypeRestriction() != rule {
+		t.Fatalf("second device read rule %v, err = %v", got, err)
+	}
+}
 
 func TestPrivateMatchRulesAreSharedByPasswordAndExpire(t *testing.T) {
 	t.Parallel()

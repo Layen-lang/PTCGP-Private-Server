@@ -2,6 +2,7 @@ package battle
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,35 @@ type streamConn struct {
 	once   sync.Once
 }
 
+type progressFrame struct {
+	id      uint32
+	message []byte
+}
+
+// Keep a bounded, player-specific replay window. Each frame can contain
+// private game state and must only be sent back to its original seat.
+func (s *Seat) rememberProgress(id uint32, message []byte) {
+	const limit = 128
+	if len(s.replay) == limit {
+		s.replayBase = s.replay[0].id
+		s.replay[0] = progressFrame{}
+		s.replay = s.replay[1:]
+	}
+	s.replay = append(s.replay, progressFrame{id, message})
+}
+
+func (s *Seat) afterProgress(id uint32) ([]progressFrame, bool) {
+	if id == s.replayBase {
+		return s.replay, true
+	}
+	for i, frame := range s.replay {
+		if frame.id == id {
+			return s.replay[i+1:], true
+		}
+	}
+	return nil, false
+}
+
 func newStreamConn() *streamConn {
 	return &streamConn{outbox: make(chan []byte, 512), done: make(chan struct{})}
 }
@@ -115,7 +145,7 @@ func (h *Hub) serveStream(_ any, stream grpc.ServerStream) error {
 		}
 	}
 	conn := newStreamConn()
-	seat, code := h.join(authToken, login.kind, conn)
+	seat, code := h.join(authToken, login.kind, login.lastID, conn)
 	if code != loginOK {
 		h.logger.Info("PvP battle login refused", "code", code, "kind", login.kind)
 		_ = stream.SendMsg(loginResult(uint64(code), ""))
@@ -158,7 +188,7 @@ func (h *Hub) serveStream(_ any, stream grpc.ServerStream) error {
 				h.logger.Warn("invalid PvP client message", "error", err)
 				continue
 			}
-			h.handleClient(seat, message)
+			h.handleClient(seat, conn, message)
 		}
 	}()
 	select {
@@ -175,10 +205,13 @@ func (h *Hub) serveStream(_ any, stream grpc.ServerStream) error {
 	}
 }
 
-func (h *Hub) join(authToken string, kind clientMessageKind, conn *streamConn) (*Seat, int) {
+func (h *Hub) join(authToken string, kind clientMessageKind, lastID uint32, conn *streamConn) (*Seat, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	seat := h.tokens[authToken]
+	if kind != clientJoin && kind != clientDebugJoin && kind != clientResume {
+		return nil, loginInvalidatedBattle
+	}
 	if seat == nil || seat.battle.finished || seat.battle.Bot != nil {
 		return nil, loginInvalidatedBattle
 	}
@@ -186,8 +219,15 @@ func (h *Hub) join(authToken string, kind clientMessageKind, conn *streamConn) (
 		return nil, loginAlreadyJoined
 	}
 	battle := seat.battle
-	if seat.joinedOnce && battle.running {
-		// The engine host cannot replay the game for a returning client.
+	returning := seat.joinedOnce
+	var missed []progressFrame
+	if returning && battle.running {
+		var ok bool
+		missed, ok = seat.afterProgress(lastID)
+		if kind != clientResume || !seat.gameStarted || !ok {
+			return nil, loginInvalidatedBattle
+		}
+	} else if !returning && kind == clientResume {
 		return nil, loginInvalidatedBattle
 	}
 	seat.connected = true
@@ -198,6 +238,14 @@ func (h *Hub) join(authToken string, kind clientMessageKind, conn *streamConn) (
 		seat.disconnect = nil
 	}
 	seat.send(loginResult(loginOK, seat.authToken))
+	for _, frame := range missed {
+		seat.send(frame.message)
+	}
+	if returning {
+		if opponent := seat.Opponent(); opponent != nil {
+			opponent.send(connectionChange(serverReconnected, seat.index+1))
+		}
+	}
 	h.logger.Info("PvP player joined the battle", "battle_id", battle.ID, "player_id", seat.Player.PlayerID, "kind", kind)
 	if battle.Seats[0].connected && battle.Seats[1].connected {
 		h.startEngineLocked(battle)
@@ -205,11 +253,11 @@ func (h *Hub) join(authToken string, kind clientMessageKind, conn *streamConn) (
 	return seat, loginOK
 }
 
-func (h *Hub) handleClient(seat *Seat, message clientMessage) {
+func (h *Hub) handleClient(seat *Seat, conn *streamConn, message clientMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	battle := seat.battle
-	if battle.finished {
+	if battle.finished || seat.stream != conn {
 		return
 	}
 	switch message.kind {
@@ -256,15 +304,17 @@ func (h *Hub) leave(seat *Seat, conn *streamConn) {
 		opponent.send(connectionChange(serverDisconnected, seat.index+1))
 	}
 	id := battle.ID
-	seat.disconnect = time.AfterFunc(h.options.DisconnectGrace, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(h.options.DisconnectGrace, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		current := h.battles[id]
-		if current == nil || current.finished || seat.connected {
+		if current == nil || current.finished || seat.connected || seat.disconnect != timer {
 			return
 		}
 		h.finishLocked(current, Outcome{State: stateDisconnected, Winner: 2 - seat.index, Reason: "player disconnected"})
 	})
+	seat.disconnect = timer
 }
 
 // Status is a snapshot for the panel.
@@ -277,12 +327,23 @@ type Status struct {
 }
 
 type QueueEntry struct {
+	Deck     string    `json:"deck"`
 	PlayerID string    `json:"playerId"`
 	Nickname string    `json:"nickname"`
 	Mode     string    `json:"mode"`
 	Device   string    `json:"device"`
 	Since    time.Time `json:"since"`
 	Matched  bool      `json:"matched"`
+}
+
+func (d Deck) label() string {
+	if d.Name != "" {
+		return d.Name
+	}
+	if d.MyDeckID != 0 {
+		return fmt.Sprintf("#%d", d.MyDeckID)
+	}
+	return d.RentalDeckID
 }
 
 type BattleStatus struct {
@@ -319,10 +380,10 @@ func (h *Hub) Status() Status {
 		result.Engines = append(result.Engines, entry)
 	}
 	for _, request := range h.tickets {
-		if request.seat != nil && request.seat.battle.finished {
+		if request.expired || (request.seat != nil && request.seat.battle.finished) {
 			continue
 		}
-		result.Queue = append(result.Queue, QueueEntry{PlayerID: request.player.PlayerID, Nickname: request.player.Nickname, Mode: request.mode.String(), Device: request.player.Serial, Since: request.created, Matched: request.seat != nil})
+		result.Queue = append(result.Queue, QueueEntry{PlayerID: request.player.PlayerID, Nickname: request.player.Nickname, Deck: request.player.Deck.label(), Mode: request.mode.String(), Device: request.player.Serial, Since: request.created, Matched: request.seat != nil})
 	}
 	for _, battle := range h.battles {
 		if battle.finished {
@@ -334,7 +395,14 @@ func (h *Hub) Status() Status {
 				entry.Players = append(entry.Players, seat.Player.Nickname)
 			}
 		}
+		if battle.Bot != nil {
+			entry.Running = battle.Seats[0].started
+			entry.Players = append(entry.Players, battle.Bot.DeckID)
+		}
 		result.Battles = append(result.Battles, entry)
 	}
+	sort.Slice(result.Engines, func(i, j int) bool { return result.Engines[i].Serial < result.Engines[j].Serial })
+	sort.Slice(result.Queue, func(i, j int) bool { return result.Queue[i].PlayerID < result.Queue[j].PlayerID })
+	sort.Slice(result.Battles, func(i, j int) bool { return result.Battles[i].BattleID < result.Battles[j].BattleID })
 	return result
 }

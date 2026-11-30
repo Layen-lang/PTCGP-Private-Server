@@ -43,10 +43,13 @@ touching an official account.
 - Inspect sanitized HTTP and gRPC traffic and follow launcher logs live.
 - Switch safely between the private server and the official service.
 - Receive updates automatically and install them from the control panel.
+- Battle between your own devices in local mode: random and private
+  matches, ranked matches (with the season's bots when you play alone) and
+  emblem events, followed from the **Versus** page.
 
 Local profiles are stored in SQLite on your computer. They do not replace or
-modify your official account. PvP matchmaking and the bidirectional
-`Battle/Connect` stream are not implemented.
+modify your official account. Local PvP only pairs devices served by your
+own panel; it never reaches official players.
 
 ## Before you start
 

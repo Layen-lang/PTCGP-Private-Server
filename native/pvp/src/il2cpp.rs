@@ -67,8 +67,9 @@ api! {
     il2cpp_object_get_class: fn(Ptr) -> Ptr;
     il2cpp_string_new_len: fn(*const c_char, u32) -> Ptr;
     il2cpp_array_new: fn(Ptr, usize) -> Ptr;
-    il2cpp_gchandle_new: fn(Ptr, bool) -> u32;
-    il2cpp_gchandle_free: fn(u32);
+    // Il2CppGCHandle is pointer-sized in this runtime (Unity 6), not a u32.
+    il2cpp_gchandle_new: fn(Ptr, bool) -> GcHandle;
+    il2cpp_gchandle_free: fn(GcHandle);
     il2cpp_runtime_invoke: fn(Ptr, Ptr, *mut Ptr, *mut Ptr) -> Ptr;
     il2cpp_type_get_object: fn(Ptr) -> Ptr;
 }
@@ -360,12 +361,16 @@ pub fn type_object(klass: Ptr) -> Ptr {
     unsafe { (api().il2cpp_type_get_object)((api().il2cpp_class_get_type)(klass)) }
 }
 
+/// A GC handle: pointer-sized, like Il2CppGCHandle. Truncating it to 32 bits
+/// made il2cpp_gchandle_free fault when a battle was closed.
+pub type GcHandle = usize;
+
 /// Keeps an object alive and unmoved until the handle is freed.
-pub fn pin(object: Ptr) -> u32 {
+pub fn pin(object: Ptr) -> GcHandle {
     unsafe { (api().il2cpp_gchandle_new)(object, true) }
 }
 
-pub fn unpin(handle: u32) {
+pub fn unpin(handle: GcHandle) {
     if handle != 0 {
         unsafe { (api().il2cpp_gchandle_free)(handle) }
     }
