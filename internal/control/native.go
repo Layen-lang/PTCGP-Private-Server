@@ -279,7 +279,7 @@ func (r *NativeRunner) savedMode() string {
 // Android changes that Official or Stop must undo: a patched library (saved
 // before the first native write), a fallback tunnel, or local routing.
 func runtimeNeedsRestoration(directory string) bool {
-	for _, name := range []string{"installed-patch.json", "adb-tunnel.json"} {
+	for _, name := range []string{"installed-patch.json", "adb-tunnel.json", "deluxe-packs.json", "tailscale-route.json"} {
 		if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
 			return true
 		}
@@ -432,7 +432,7 @@ func (r *NativeRunner) Action(ctx context.Context, action Action) (Status, error
 						Routing:   "restauration en attente",
 						CA:        "restauration en attente",
 						Native:    "restauration en attente",
-						Game:      "émulateur arrêté",
+						Game:      "ÃƒÂ©mulateur arrÃƒÂªtÃƒÂ©",
 					},
 				}, nil
 			}
@@ -477,7 +477,7 @@ func (r *NativeRunner) Action(ctx context.Context, action Action) (Status, error
 
 // enableLocal checks the game, then starts the server while Android is
 // configured: both are independent until the game connects. A device whose
-// patch, certificate and routing are still in place only gets its tunnel.
+// patch, certificate and routing are still in place only gets its connection.
 func (r *NativeRunner) enableLocal(ctx context.Context, serial string) error {
 	check := r.cfg
 	check.Android.Serial = serial
@@ -500,12 +500,15 @@ func (r *NativeRunner) enableLocal(ctx context.Context, serial string) error {
 	}()
 	var androidErr error
 	if r.localStillApplied(ctx, serial) {
-		r.step("local", "Android is still configured: restoring the ADB tunnel only")
+		r.step("local", "Android is still configured: restoring the game connection")
 		androidErr = r.restoreTunnel(ctx, serial)
 	} else {
 		androidErr = r.setupAndroid(ctx, serial, "apply")
 	}
 	err = errors.Join(androidErr, <-server)
+	if err != nil {
+		r.stopTailnetBridge()
+	}
 	if err != nil && started {
 		err = errors.Join(err, r.stopProcess("server", r.server))
 	}
@@ -523,6 +526,10 @@ func (r *NativeRunner) ensureCertificates() error {
 // certificate and hosts routing in place (the panel or the server stopped,
 // the emulator did not restart).
 func (r *NativeRunner) localStillApplied(ctx context.Context, serial string) bool {
+	_, deluxeErr := os.Stat(r.deluxeManifest())
+	if (r.cfg.Runtime.ReopenDeluxePacks && deluxeErr != nil) || (!r.cfg.Runtime.ReopenDeluxePacks && deluxeErr == nil) {
+		return false
+	}
 	if _, err := os.Stat(r.installedPatch()); err != nil {
 		return false
 	}
@@ -531,7 +538,7 @@ func (r *NativeRunner) localStillApplied(ctx context.Context, serial string) boo
 		return false
 	}
 	hosts, err := r.adb(ctx, serial, "shell", "cat", "/system/etc/hosts")
-	if err != nil || !strings.Contains(hosts, "# PTCGP-LOCAL-BEGIN") {
+	if err != nil || !strings.Contains(hosts, "# PTCGP-LOCAL-BEGIN") || !r.gameConnectionApplied(ctx, serial, hosts) {
 		return false
 	}
 	library, err := r.libraryPath(ctx, serial, manifest.Library)
@@ -554,11 +561,7 @@ func (r *NativeRunner) restoreTunnel(ctx context.Context, serial string) error {
 	if err != nil {
 		return err
 	}
-	_, port, err := net.SplitHostPort(r.cfg.Runtime.Address)
-	if err != nil {
-		return err
-	}
-	if err := r.configureTunnel(ctx, serial, port, details); err != nil {
+	if _, err := r.configureGameConnection(ctx, serial, details); err != nil {
 		return err
 	}
 	return r.configurePvpTunnel(ctx, serial)

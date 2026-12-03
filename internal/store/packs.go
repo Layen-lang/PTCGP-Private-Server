@@ -69,13 +69,16 @@ type PackPowerHeal struct {
 	Duration                time.Duration
 }
 
+const PackHourglassID = "PACK_CHARGER_100030"
+
 type CommitPackOpening struct {
-	Heal       PackPowerHeal
-	Opening    PackOpening
-	CeilGroup  string
-	Share      bool
-	MaxPower   int64
-	HealPeriod time.Duration
+	PremiumRequested *int64
+	Heal             PackPowerHeal
+	Opening          PackOpening
+	CeilGroup        string
+	Share            bool
+	MaxPower         int64
+	HealPeriod       time.Duration
 	// Premium is the pass stamina, spent before the normal one.
 	Premium                 PremiumPower
 	SpecialPackTicketID     string
@@ -417,7 +420,20 @@ func (s *Store) CommitPackOpening(ctx context.Context, input CommitPackOpening) 
 		}
 	}
 	if !opening.Free {
-		cost, err := spendPremiumPower(ctx, tx, opening.PlayerID, input.Premium, opening.PowerCost, now)
+		cost := opening.PowerCost
+		var err error
+		if input.PremiumRequested != nil {
+			amount := *input.PremiumRequested
+			if amount < 0 || amount > cost {
+				return PackOpening{}, false, ErrRuleViolation
+			}
+			if amount > 0 {
+				err = spendPremiumPackPower(ctx, tx, opening.PlayerID, amount, input.Premium.Max, input.Premium.Period, now)
+			}
+			cost -= amount
+		} else {
+			cost, err = spendPremiumPower(ctx, tx, opening.PlayerID, input.Premium, cost, now)
+		}
 		if err != nil {
 			return PackOpening{}, false, err
 		}

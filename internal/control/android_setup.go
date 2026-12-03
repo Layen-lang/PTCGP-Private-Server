@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -298,6 +297,14 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 	if uid != "0" {
 		return fmt.Errorf("Android root access is required")
 	}
+	if action == "rollback" {
+		if err := r.stopPhoneRelay(ctx, serial); err != nil {
+			return err
+		}
+		if err := r.restoreDeluxePacks(ctx, serial); err != nil {
+			return err
+		}
+	}
 	m, err := r.manifest(action == "rollback")
 	if err != nil {
 		return err
@@ -396,6 +403,10 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 		if err := r.removeFallbackTunnel(ctx, serial); err != nil {
 			return err
 		}
+		r.stopTailnetBridge()
+		if err := os.Remove(r.tailnetReceipt()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		if err := r.removePvpTunnel(ctx, serial, reverses); err != nil {
 			return err
 		}
@@ -460,6 +471,14 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 			return err
 		}
 	}
+	if r.cfg.Runtime.ReopenDeluxePacks {
+		r.step("local", "Reopening Deluxe ex and Mega packs")
+		if err := r.applyDeluxePacks(ctx, serial); err != nil {
+			return err
+		}
+	} else if err := r.restoreDeluxePacks(ctx, serial); err != nil {
+		return err
+	}
 	if err := r.installPvpLoader(ctx, serial, library, m.TargetSHA256); err != nil {
 		return err
 	}
@@ -472,12 +491,9 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 			return fmt.Errorf("install Android CA store %s: %w", store.target, err)
 		}
 	}
-	r.step("local", "Configuring the ADB tunnel and local routing")
-	_, port, err := net.SplitHostPort(r.cfg.Runtime.Address)
+	r.step("local", "Configuring the game connection and local routing")
+	hostIP, err := r.configureGameConnection(ctx, serial, details)
 	if err != nil {
-		return err
-	}
-	if err := r.configureTunnel(ctx, serial, port, details); err != nil {
 		return err
 	}
 	if err := r.configurePvpTunnel(ctx, serial); err != nil {
@@ -488,7 +504,7 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 		return err
 	}
 	localHosts := filepath.Join(work, "hosts")
-	if err := os.WriteFile(localHosts, []byte(localHostsText(hosts, r.cfg.Android.RedirectHosts)), 0600); err != nil {
+	if err := os.WriteFile(localHosts, []byte(localHostsTextAt(hosts, r.cfg.Android.RedirectHosts, hostIP)), 0600); err != nil {
 		return err
 	}
 	return r.installAndroidHosts(ctx, serial, localHosts)
@@ -538,11 +554,15 @@ func (r *NativeRunner) saveInstalledPatch() error {
 }
 
 func localHostsText(hosts string, domains []string) string {
+	return localHostsTextAt(hosts, domains, "127.0.0.1")
+}
+
+func localHostsTextAt(hosts string, domains []string, address string) string {
 	clean := regexp.MustCompile(`(?ms)^# PTCGP-LOCAL-BEGIN\r?\n.*?^# PTCGP-LOCAL-END\r?\n?`).ReplaceAllString(hosts, "")
 	var block strings.Builder
 	block.WriteString(strings.TrimRight(clean, "\r\n") + "\n# PTCGP-LOCAL-BEGIN\n")
 	for _, domain := range domains {
-		block.WriteString("127.0.0.1 " + domain + "\n")
+		block.WriteString(address + " " + domain + "\n")
 	}
 	block.WriteString("# PTCGP-LOCAL-END\n")
 	return block.String()

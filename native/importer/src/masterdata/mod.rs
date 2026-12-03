@@ -1,3 +1,4 @@
+pub(crate) mod deluxe;
 use std::{
     collections::BTreeMap,
     fs,

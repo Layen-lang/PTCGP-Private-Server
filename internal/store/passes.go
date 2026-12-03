@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -58,7 +59,16 @@ func (s *Store) SetPass(ctx context.Context, playerID, passID string, active boo
 			return fmt.Errorf("grant pass: %w", err)
 		}
 		changed, _ = result.RowsAffected()
-		if changed > 0 && containsString(premium.PassIDs, passID) {
+		var paused int64
+		err = tx.QueryRowContext(ctx, "SELECT flag_value FROM player_flags WHERE player_id=? AND namespace='pass_pause' AND flag_key=?", playerID, passID).Scan(&paused)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if changed > 0 && containsString(premium.PassIDs, passID) && paused > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE player_pack_state SET premium_pack_power_updated_at=premium_pack_power_updated_at+MAX(0,?-?) WHERE player_id=?", now, paused, playerID); err != nil {
+				return err
+			}
+		} else if changed > 0 && containsString(premium.PassIDs, passID) {
 			if _, err := tx.ExecContext(ctx, `UPDATE player_pack_state SET premium_pack_power=?,premium_pack_power_updated_at=? WHERE player_id=?`, minInt64(initialPower, premium.Max), now, playerID); err != nil {
 				return fmt.Errorf("start premium pack stamina: %w", err)
 			}
@@ -69,6 +79,11 @@ func (s *Store) SetPass(ctx context.Context, playerID, passID string, active boo
 			return fmt.Errorf("remove pass: %w", err)
 		}
 		changed, _ = result.RowsAffected()
+		if changed > 0 {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO player_flags(player_id,namespace,flag_key,flag_value,updated_at) VALUES(?,'pass_pause',?,?,?) ON CONFLICT(player_id,namespace,flag_key) DO UPDATE SET flag_value=excluded.flag_value,updated_at=excluded.updated_at", playerID, passID, now, now); err != nil {
+				return err
+			}
+		}
 	}
 	if changed == 0 {
 		return tx.Commit()

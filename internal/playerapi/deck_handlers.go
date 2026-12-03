@@ -14,6 +14,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -67,18 +68,20 @@ func (s deckServer) SaveV1(ctx context.Context, request *api.DeckSaveV1_Types_Re
 	if input == nil {
 		return nil, status.Error(codes.InvalidArgument, "deck is required")
 	}
-	deck := store.Deck{ID: input.GetDeckId(), Name: input.GetDeckName(), Cards: make(map[string]int64), CaseType: int32(input.GetDeckCaseType()), ShieldID: input.GetDeckShieldId(), CoinSkinID: input.GetCoinSkinId(), PlayMatID: input.GetPlayMatId(), DisplayOrder: input.GetDisplayOrder(), MainCards: map[string]int32{}, PublicSetting: int32(input.GetPublicSetting())}
+	presentation, err := proto.Marshal(input)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, "cannot encode deck presentation")
+	}
+	deck := store.Deck{ID: input.GetDeckId(), Name: input.GetDeckName(), Cards: make(map[string]int64), CaseType: int32(input.GetDeckCaseType()), ShieldID: input.GetDeckShieldId(), CoinSkinID: input.GetCoinSkinId(), PlayMatID: input.GetPlayMatId(), DisplayOrder: input.GetDisplayOrder(), Presentation: presentation, MainCards: make(map[string]int32), PublicSetting: int32(input.GetPublicSetting())}
 	for _, energy := range input.GetEnergyTypes() {
 		deck.EnergyTypes = append(deck.EnergyTypes, int32(energy))
 	}
 	for _, slot := range input.GetSlots() {
-		cardID := slot.GetCardInstance().GetCardId()
-		if cardID == "" {
-			continue
-		}
-		deck.Cards[cardID]++
-		if kind := int32(slot.GetMainCardType()); kind != 0 {
-			deck.MainCards[cardID] = kind
+		if slot.GetCardInstance().GetCardId() != "" {
+			deck.Cards[slot.GetCardInstance().GetCardId()]++
+			if slot.GetMainCardType() != 0 {
+				deck.MainCards[slot.GetCardInstance().GetCardId()] = int32(slot.GetMainCardType())
+			}
 		}
 	}
 	stored, err := s.players.SaveDeck(ctx, current.ID, deck)
@@ -185,8 +188,18 @@ func protoDeck(value store.Deck, catalog player.CatalogView, language language.L
 	for _, energy := range value.EnergyTypes {
 		result.EnergyTypes = append(result.EnergyTypes, pokemon.EnergyType(energy))
 	}
+	// Card counts remain authoritative. Keep the client's slot order, cover-card
+	// roles, language, expansion and cosmetics when the saved slots still match.
+	var saved deckpb.Deck
+	if len(value.Presentation) > 0 && proto.Unmarshal(value.Presentation, &saved) == nil && deckSlotsMatch(saved.GetSlots(), value.Cards) {
+		result.Slots = saved.Slots
+		result.PublicSetting = saved.PublicSetting
+		return result
+	}
 	expansions := make(map[string]string, len(catalog.Cards))
+	pokemonCards := make(map[string]bool, len(catalog.Cards))
 	for _, card := range catalog.Cards {
+		pokemonCards[card.ID] = card.Kind == cardcatalog.PokemonCard
 		if len(card.ExpansionIDs) > 0 {
 			expansions[card.ID] = card.ExpansionIDs[0]
 		}
@@ -194,14 +207,57 @@ func protoDeck(value store.Deck, catalog player.CatalogView, language language.L
 	var slot uint64 = 1
 	for _, card := range catalog.Cards {
 		for count := int64(0); count < value.Cards[card.ID]; count++ {
-			deckSlot := &deckpb.DeckSlot{SlotNumber: slot, CardInstance: &cardpb.CardInstance{CardId: card.ID, Lang: language, ExpansionId: expansions[card.ID]}}
-			// The highlight is carried by the first copy of the card only.
-			if count == 0 {
-				deckSlot.MainCardType = deckpb.DeckMainCardType(value.MainCards[card.ID])
-			}
-			result.Slots = append(result.Slots, deckSlot)
+			result.Slots = append(result.Slots, &deckpb.DeckSlot{SlotNumber: slot, CardInstance: &cardpb.CardInstance{CardId: card.ID, Lang: language, ExpansionId: expansions[card.ID]}})
 			slot++
 		}
 	}
+	if len(value.MainCards) > 0 {
+		used := make(map[string]bool)
+		for _, slot := range result.Slots {
+			id := slot.GetCardInstance().GetCardId()
+			if !used[id] {
+				slot.MainCardType = deckpb.DeckMainCardType(value.MainCards[id])
+				used[id] = true
+			}
+		}
+		return result
+	}
+	// Older saves did not retain cover choices. Prefer Pokemon for their covers.
+	var covers []*deckpb.DeckSlot
+	for _, slot := range result.Slots {
+		if pokemonCards[slot.GetCardInstance().GetCardId()] {
+			covers = append(covers, slot)
+		}
+	}
+	if len(covers) == 0 {
+		covers = result.Slots
+	}
+	for i, slot := range covers {
+		if i >= 3 {
+			break
+		}
+		slot.MainCardType = deckpb.DeckMainCardType(i + 1)
+	}
 	return result
+}
+
+// deckSlotsMatch prevents stale or damaged presentation data from changing cards.
+func deckSlotsMatch(slots []*deckpb.DeckSlot, cards map[string]int64) bool {
+	counts := make(map[string]int64, len(cards))
+	numbers := make(map[uint64]bool, len(slots))
+	for _, slot := range slots {
+		id := slot.GetCardInstance().GetCardId()
+		number := slot.GetSlotNumber()
+		if id == "" || cards[id] <= 0 || number == 0 || number > 20 || numbers[number] {
+			return false
+		}
+		numbers[number] = true
+		counts[id]++
+	}
+	for id, quantity := range cards {
+		if quantity != counts[id] {
+			return false
+		}
+	}
+	return true
 }

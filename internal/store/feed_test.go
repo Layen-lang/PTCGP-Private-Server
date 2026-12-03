@@ -93,6 +93,67 @@ func TestFeedSnoopRejectsAnotherActiveFeed(t *testing.T) {
 	}
 }
 
+func TestSimulatedFeedRotatesWithoutResettingOffers(t *testing.T) {
+	ctx := context.Background()
+	state, err := Open(ctx, filepath.Join(t.TempDir(), "simulated-feed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	now := time.Date(2026, 8, 25, 9, 30, 0, 0, time.UTC)
+	state.now = func() time.Time { return now }
+	viewer, err := state.CreatePlayer(ctx, "Viewer", 1, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := state.CreatePlayer(ctx, "Other", 1, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draws := 0
+	refresh := func() []FeedEntry {
+		t.Helper()
+		err := state.EnsureSimulatedFeed(ctx, viewer.ID, func(_ int64) (SimulatedFeed, error) {
+			draws++
+			return SimulatedFeed{PackID: "pack", Trainer: "Avery (CPU)", Cards: []string{"a", "b", "c", "d", "e"}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := state.FeedEntries(ctx, viewer.ID, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}
+	initial := refresh()
+	if len(initial) != 8 || draws != 8 {
+		t.Fatalf("first refresh: offers=%d draws=%d", len(initial), draws)
+	}
+	if again := refresh(); len(again) != 8 || draws != 8 || again[0].ID != initial[0].ID {
+		t.Fatalf("refresh rerolled offers: offers=%d draws=%d", len(again), draws)
+	}
+	last := initial[len(initial)-1]
+	if _, err := state.FeedEntry(ctx, other.ID, last.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another profile could access the offer: %v", err)
+	}
+	if _, _, err := state.BeginFeedSnoop(ctx, viewer.ID, last.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	rotated := refresh()
+	if len(rotated) != 9 || draws != 10 || rotated[0].ID != last.ID || !rotated[0].Snooping {
+		t.Fatalf("rotation should replace two offers and keep the paid pick available: offers=%d draws=%d", len(rotated), draws)
+	}
+	if _, err := state.FeedEntry(ctx, viewer.ID, initial[len(initial)-2].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired unpicked offer remained available: %v", err)
+	}
+	pick, replay, err := state.CommitFeedChallenge(ctx, viewer.ID, last.ID, "rotation-pick", "a", 2)
+	if err != nil || replay || pick.Power != 3 {
+		t.Fatalf("could not finish a paid pick after refresh: %+v %v %v", pick, replay, err)
+	}
+}
+
 func seedFeedEntry(t *testing.T, state *Store, ownerID, feedID, openingID string, createdAt time.Time, cards []string) {
 	t.Helper()
 	ctx := context.Background()

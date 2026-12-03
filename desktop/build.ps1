@@ -18,6 +18,18 @@ try {
     $env:GOFLAGS = '-buildvcs=false'
     # The PvP engine library is embedded in the server: build it first.
     & (Join-Path $root 'native\pvp\build.ps1')
+    # The root phone relay is a static ARM64 Linux binary; no Android SDK is needed.
+    $phoneGoEnvironment = @{}
+    foreach ($name in 'GOOS', 'GOARCH', 'CGO_ENABLED') { $phoneGoEnvironment[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:GOOS = 'linux'
+        $env:GOARCH = 'arm64'
+        $env:CGO_ENABLED = '0'
+        go build -trimpath -ldflags '-s -w' -o (Join-Path $Output 'bin\ptcgp-phone-relay') ./cmd/ptcgp-phone-relay
+        if ($LASTEXITCODE -ne 0) { throw 'Phone relay build failed' }
+    } finally {
+        foreach ($name in 'GOOS', 'GOARCH', 'CGO_ENABLED') { [Environment]::SetEnvironmentVariable($name, $phoneGoEnvironment[$name]) }
+    }
     go build -trimpath -ldflags '-s -w' -o (Join-Path $Output 'bin\ptcgp-server.exe') ./cmd/ptcgp-server
     if ($LASTEXITCODE -ne 0) { throw 'Go build failed' }
     # The readers are compiled into the desktop app, not shipped as files.

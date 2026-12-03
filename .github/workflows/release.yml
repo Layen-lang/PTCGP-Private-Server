@@ -97,6 +97,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path stage-build/bin | Out-Null
+          $phoneGoEnvironment = @{}
+          foreach ($name in 'GOOS', 'GOARCH', 'CGO_ENABLED') { $phoneGoEnvironment[$name] = [Environment]::GetEnvironmentVariable($name) }
+          try {
+            $env:GOOS = 'linux'
+            $env:GOARCH = 'arm64'
+            $env:CGO_ENABLED = '0'
+            go build -trimpath -ldflags "-s -w" -o stage-build/bin/ptcgp-phone-relay ./cmd/ptcgp-phone-relay
+            if ($LASTEXITCODE -ne 0) { throw "Phone relay build failed" }
+          } finally {
+            foreach ($name in 'GOOS', 'GOARCH', 'CGO_ENABLED') { [Environment]::SetEnvironmentVariable($name, $phoneGoEnvironment[$name]) }
+          }
           go build -trimpath -ldflags "-s -w" -o stage-build/bin/ptcgp-server.exe ./cmd/ptcgp-server
           if ($LASTEXITCODE -ne 0) { throw "Server build failed" }
           Copy-Item desktop/target/release/ptcgp-private-server.exe stage-build/

@@ -337,7 +337,14 @@ func (m *MultiRunner) Status(ctx context.Context) (Status, error) {
 		for _, serial := range owners {
 			if managed := m.devices[serial]; managed != nil {
 				stopped := !managed.running()
-				if !stopped {
+				retain := false
+				if host, ok := managed.(interface{ retainProfileWhileHosting() bool }); ok {
+					retain = host.retainProfileWhileHosting()
+				}
+				// A remote phone may close and reopen the game without the
+				// desktop. Its reservation lasts until hosting ends or the
+				// user explicitly switches accounts/modes.
+				if !stopped && !retain {
 					profile, err := m.state.EmulatorProfile(ctx, serial)
 					if err != nil {
 						return s, err

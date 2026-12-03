@@ -49,6 +49,15 @@ pub fn run() -> Result<()> { run_with(std::env::args().collect()) }
 /// Runs the importer; `a[0]` is the program name, then
 /// `<images|master> PLAN CONFIG OUTPUT READER WORKERS`.
 pub fn run_with(a: Vec<String>) -> Result<()> {
+    if a.get(1).map(String::as_str) == Some("patch-deluxe-packs") {
+        ensure!(a.len() == 6, "usage: patch-deluxe-packs CONTENT_HASH INPUT OUTPUT REPORT");
+        let hash = u64::from_str_radix(&a[2], 16)?;
+        let original = fs::read(&a[3])?;
+        let (patched, changed) = masterdata::deluxe::patch_cipher(&original, hash)?;
+        fs::write(&a[4], &patched)?;
+        fs::write(&a[5], serde_json::to_vec_pretty(&serde_json::json!({"changed":changed,"bytes":patched.len()}))?)?;
+        return Ok(());
+    }
     ensure!(
         a.len() == 7,
         "usage: ptcgp-importer <images|master> PLAN CONFIG OUTPUT READER WORKERS"

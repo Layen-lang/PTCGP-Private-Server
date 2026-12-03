@@ -68,7 +68,7 @@ func (s itemShopServer) purchase(ctx context.Context, shopID, productID, transac
 	}
 	result, err := s.players.PurchaseShopProduct(ctx, current.ID, shopID, productID, transactionID, amount)
 	if err != nil {
-		if errors.Is(err, store.ErrInsufficientInventory) || errors.Is(err, store.ErrRuleViolation) {
+		if errors.Is(err, store.ErrInsufficientInventory) || errors.Is(err, store.ErrRuleViolation) || errors.Is(err, store.ErrPremiumPassRequired) {
 			return result, nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 		return result, nil, status.Error(codes.InvalidArgument, err.Error())

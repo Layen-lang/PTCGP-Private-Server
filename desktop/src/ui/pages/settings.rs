@@ -22,12 +22,15 @@ enum Menu {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Content,
     Interface,
     Devices,
 }
 
 pub struct SettingsPage {
     pub system_dark: bool,
+    deluxe_enabled: bool,
+    deluxe_saving: bool,
     settings: ThemeSettings,
     menu: Menu,
     /// The pointer is over the open dropdown, which can hang below the page's bounds.
@@ -84,16 +87,44 @@ impl SettingsPage {
                 if valid { this.update_scheme(field, value, cx) } else { this.sync_inputs(window, cx) }
             }));
         }
-        let mut page = SettingsPage { system_dark: false, settings, menu: Menu::None, menu_hovered: false, tab: Tab::Interface, advanced: false, accent, background, foreground, managed: Vec::new(), devices: Vec::new(), busy: false, api, wifi, _subs: subs };
+        let mut page = SettingsPage { deluxe_enabled: false, deluxe_saving: false, system_dark: false, settings, menu: Menu::None, menu_hovered: false, tab: Tab::Interface, advanced: false, accent, background, foreground, managed: Vec::new(), devices: Vec::new(), busy: false, api, wifi, _subs: subs };
         page.sync_inputs(window, cx);
         page
     }
 
     /// Remembered devices from the control status and the current ADB list.
-    pub fn set_devices(&mut self, managed: Vec<ManagedDevice>, devices: Vec<AndroidDevice>, busy: bool) {
+    pub fn set_devices(&mut self, managed: Vec<ManagedDevice>, devices: Vec<AndroidDevice>, busy: bool, deluxe_enabled: bool) {
+        if !self.deluxe_saving { self.deluxe_enabled = deluxe_enabled; }
         self.managed = managed;
         self.devices = devices;
         self.busy = busy;
+    }
+
+    fn set_deluxe_packs(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.busy || self.deluxe_saving { return }
+        self.deluxe_saving = true;
+        cx.notify();
+        spawn_api(cx, &self.api, move |api| api.set_deluxe_packs(enabled), move |this, result, cx| {
+            this.deluxe_saving = false;
+            match result {
+                Ok(_) => { this.deluxe_enabled = enabled; cx.emit(PageEvent::DeluxePacks(enabled)); }
+                Err(e) => cx.emit(PageEvent::Error(e.to_string())),
+            }
+            cx.notify();
+        });
+    }
+
+    fn render_content(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let disabled = self.busy || self.deluxe_saving;
+        let mut row = div().id("deluxe-packs-toggle").flex().items_center().gap(px(18.)).px(px(24.)).py(px(20.))
+            .child(div().flex_1().flex().flex_col().gap(px(6.))
+                .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).child(t("settings.deluxePacks")))
+                .child(div().text_size(px(12.)).text_color(p.muted).line_height(relative(1.5)).child(t("settings.deluxePacksHint"))))
+            .child(kit::switch("deluxe-packs-switch", self.deluxe_enabled, p));
+        if !disabled {
+            row = row.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.set_deluxe_packs(!this.deluxe_enabled, cx)));
+        }
+        Self::section(t("settings.tabContent"), "gift", div().child(row), p)
     }
 
     fn render_devices(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -450,9 +481,11 @@ impl Render for SettingsPage {
         };
         let tabs = div().flex().items_end().gap(px(4.)).h(px(46.)).border_b_1().border_color(p.line)
             .child(tab(Tab::Interface, "tab-interface", "palette", t("settings.tabInterface"), 0, cx))
-            .child(tab(Tab::Devices, "tab-devices", "smartphone", t("settings.tabDevices"), self.managed.len(), cx));
+            .child(tab(Tab::Devices, "tab-devices", "smartphone", t("settings.tabDevices"), self.managed.len(), cx))
+            .child(tab(Tab::Content, "tab-content", "gift", t("settings.tabContent"), 0, cx));
         let body = match self.tab {
             Tab::Interface => self.render_interface(&p, cx),
+            Tab::Content => self.render_content(&p, cx),
             // The folded Wi-Fi card stays reachable above a long device list.
             Tab::Devices => div().flex().flex_col().gap(px(16.))
                 .child(self.render_wifi(&p, cx))

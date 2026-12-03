@@ -20,10 +20,11 @@ type Deck struct {
 	// (DeckMainCardType: 1 main, 2 first sub card, 3 second sub card).
 	MainCards     map[string]int32
 	PublicSetting int32
+	Presentation  []byte `json:"-"`
 }
 
 func (s *Store) Decks(ctx context.Context, playerID string) ([]Deck, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT deck_id,name,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting FROM player_decks WHERE player_id=? ORDER BY display_order,deck_id`, playerID)
+	rows, err := s.db.QueryContext(ctx, `SELECT deck_id,name,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting,presentation FROM player_decks WHERE player_id=? ORDER BY display_order,deck_id`, playerID)
 	if err != nil {
 		return nil, fmt.Errorf("list decks: %w", err)
 	}
@@ -31,7 +32,7 @@ func (s *Store) Decks(ctx context.Context, playerID string) ([]Deck, error) {
 	for rows.Next() {
 		var deck Deck
 		var id, energies, mainCards string
-		if err := rows.Scan(&id, &deck.Name, &deck.DisplayOrder, &energies, &deck.CaseType, &deck.ShieldID, &deck.CoinSkinID, &deck.PlayMatID, &mainCards, &deck.PublicSetting); err != nil {
+		if err := rows.Scan(&id, &deck.Name, &deck.DisplayOrder, &energies, &deck.CaseType, &deck.ShieldID, &deck.CoinSkinID, &deck.PlayMatID, &mainCards, &deck.PublicSetting, &deck.Presentation); err != nil {
 			return nil, err
 		}
 		deck.ID, _ = strconv.ParseInt(id, 10, 64)
@@ -81,7 +82,11 @@ func (s *Store) SaveDeck(ctx context.Context, playerID string, deck Deck) (Deck,
 		}
 	}
 	id := strconv.FormatInt(deck.ID, 10)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO player_decks(player_id,deck_id,name,updated_at,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(player_id,deck_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at,display_order=excluded.display_order,energy_types=excluded.energy_types,deck_case_type=excluded.deck_case_type,deck_shield_id=excluded.deck_shield_id,coin_skin_id=excluded.coin_skin_id,play_mat_id=excluded.play_mat_id,main_cards=excluded.main_cards,public_setting=excluded.public_setting`, playerID, id, deck.Name, s.now().UTC().Unix(), deck.DisplayOrder, formatInt32List(deck.EnergyTypes), deck.CaseType, deck.ShieldID, deck.CoinSkinID, deck.PlayMatID, formatMainCards(deck.MainCards), deck.PublicSetting); err != nil {
+	presentation := deck.Presentation
+	if presentation == nil {
+		presentation = []byte{}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO player_decks(player_id,deck_id,name,updated_at,display_order,energy_types,deck_case_type,deck_shield_id,coin_skin_id,play_mat_id,main_cards,public_setting,presentation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(player_id,deck_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at,display_order=excluded.display_order,energy_types=excluded.energy_types,deck_case_type=excluded.deck_case_type,deck_shield_id=excluded.deck_shield_id,coin_skin_id=excluded.coin_skin_id,play_mat_id=excluded.play_mat_id,main_cards=excluded.main_cards,public_setting=excluded.public_setting,presentation=excluded.presentation`, playerID, id, deck.Name, s.now().UTC().Unix(), deck.DisplayOrder, formatInt32List(deck.EnergyTypes), deck.CaseType, deck.ShieldID, deck.CoinSkinID, deck.PlayMatID, formatMainCards(deck.MainCards), deck.PublicSetting, presentation); err != nil {
 		return Deck{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM player_deck_cards WHERE player_id=? AND deck_id=?`, playerID, id); err != nil {

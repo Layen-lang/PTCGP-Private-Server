@@ -471,7 +471,7 @@ func (m *Manager) requirePasses(ctx context.Context, playerID, id string, passID
 		return err
 	}
 	if !held {
-		return validation("mission %q requires the premium pass", id)
+		return fmt.Errorf("%w: mission %s", store.ErrPremiumPassRequired, id)
 	}
 	return nil
 }
@@ -1176,6 +1176,16 @@ func (m *Manager) ShopPurchaseCount(ctx context.Context, playerID, shopID, produ
 }
 
 func (m *Manager) PurchaseShopProduct(ctx context.Context, playerID, shopID, productID, transactionID string, amount int64) (ShopPurchaseResult, error) {
+	if shopID == catalog.PremiumShopID {
+		held, err := m.HasPremiumPass(ctx, playerID)
+		if err != nil {
+			return ShopPurchaseResult{}, err
+		}
+		if !held {
+			return ShopPurchaseResult{}, store.ErrPremiumPassRequired
+		}
+	}
+
 	product, err := m.catalog.ShopProduct(productID)
 	if err != nil || product.ShopID != shopID || amount <= 0 {
 		return ShopPurchaseResult{}, validation("invalid shop product %q", productID)
@@ -1777,7 +1787,10 @@ func (m *Manager) CardExchangeCounts(ctx context.Context, playerID string) ([]st
 	return m.state.CardExchangeCounts(ctx, playerID)
 }
 
-func (m *Manager) FeedEntries(ctx context.Context, playerID string) ([]store.FeedEntry, error) {
+func (m *Manager) FeedEntries(ctx context.Context, playerID string, draw func(int64) (store.SimulatedFeed, error)) ([]store.FeedEntry, error) {
+	if err := m.state.EnsureSimulatedFeed(ctx, playerID, draw); err != nil {
+		return nil, err
+	}
 	return m.state.FeedEntries(ctx, playerID, 16)
 }
 
@@ -1786,28 +1799,21 @@ func (m *Manager) ChallengeState(ctx context.Context, playerID string) (store.Ch
 }
 
 // SnoopFeed validates a feed and reserves its challenge power.
-func (m *Manager) SnoopFeed(ctx context.Context, playerID, feedID string, cost int64) (store.ChallengeState, bool, error) {
-	entry, err := m.state.FeedEntry(ctx, feedID)
-	if err != nil || entry.OwnerID == playerID || len(entry.Cards) == 0 || time.Since(entry.CreatedAt) > store.FeedLifetime {
+func (m *Manager) SnoopFeed(ctx context.Context, playerID, feedID string) (store.ChallengeState, bool, error) {
+	entry, err := m.state.FeedEntry(ctx, playerID, feedID)
+	if err != nil || len(entry.Cards) == 0 {
 		return store.ChallengeState{}, false, validation("feed is unavailable")
 	}
-	expectedCost := int64(1)
-	for _, cardID := range entry.Cards {
-		card, err := m.catalog.Card(cardID)
-		if err != nil {
-			return store.ChallengeState{}, false, err
-		}
-		expectedCost = max(expectedCost, feedChallengeCost(card.Rarity))
+	expectedCost, err := m.feedCost(entry)
+	if err != nil {
+		return store.ChallengeState{}, false, err
 	}
-	if cost != expectedCost {
-		return store.ChallengeState{}, false, validation("feed challenge power is %d, want %d", cost, expectedCost)
-	}
-	return m.state.BeginFeedSnoop(ctx, playerID, feedID, cost)
+	return m.state.BeginFeedSnoop(ctx, playerID, feedID, expectedCost)
 }
 
 func (m *Manager) ChallengeFeed(ctx context.Context, playerID, feedID, transactionID string) (FeedChallengeResult, error) {
-	entry, err := m.state.FeedEntry(ctx, feedID)
-	if err != nil || entry.OwnerID == playerID || len(entry.Cards) == 0 || time.Since(entry.CreatedAt) > store.FeedLifetime {
+	entry, err := m.state.FeedEntry(ctx, playerID, feedID)
+	if err != nil || (entry.OwnerID == playerID && entry.SimulatedTrainer == "") || len(entry.Cards) == 0 || time.Since(entry.CreatedAt) > store.FeedLifetime {
 		return FeedChallengeResult{}, validation("feed is unavailable")
 	}
 	hash := fnv.New32a()
@@ -1904,4 +1910,42 @@ func validateName(value string) (string, error) {
 }
 func validation(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrValidation, fmt.Sprintf(format, args...))
+}
+
+func (m *Manager) PremiumPass(ctx context.Context, playerID string) (store.PremiumPass, error) {
+	return m.state.PremiumPass(ctx, playerID)
+}
+
+func (m *Manager) RestoreSoloBattleRewards(ctx context.Context, playerID string, plan store.SoloBattleRewardPlan) ([]store.ShopInventoryChange, error) {
+	return m.state.RestoreSoloBattleRewards(ctx, playerID, plan)
+}
+
+func (m *Manager) feedCost(entry store.FeedEntry) (int64, error) {
+	cost := int64(1)
+	for _, cardID := range entry.Cards {
+		card, err := m.catalog.Card(cardID)
+		if err != nil {
+			return 0, err
+		}
+		cost = max(cost, feedChallengeCost(card.Rarity))
+	}
+	return cost, nil
+}
+
+func (m *Manager) SoloBattleRewardChanges(battleID string) ([]store.ShopInventoryChange, error) {
+	battle, err := m.catalog.SoloBattle(battleID)
+	if err != nil {
+		return nil, nil
+	}
+	var changes []store.ShopInventoryChange
+	for _, id := range battle.ClearRewardIDs {
+		for _, reward := range m.catalog.SoloBattleRewards(id) {
+			change, err := m.rewardChange(reward.ItemType, reward.ItemID, reward.Amount, PresentRouteOverflowSoloBattle)
+			if err != nil {
+				return nil, err
+			}
+			changes = append(changes, change)
+		}
+	}
+	return changes, nil
 }

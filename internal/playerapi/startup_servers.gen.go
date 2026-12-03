@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
 	actionpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/action"
@@ -67,6 +68,7 @@ func (startupWebviewServer) GetTermsOfServiceUrlV1(context.Context, *api.Webview
 }
 
 type startupFeedServer struct {
+	packs *packlab.Engine
 	api.UnimplementedFeedServer
 	players *player.Manager
 }
@@ -270,11 +272,11 @@ type startupTrophyServer struct {
 	players *player.Manager
 }
 
-func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Manager) {
+func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Manager, packs *packlab.Engine) {
 	api.RegisterFaveServer(server, startupFaveServer{})
 	api.RegisterComebackPlayerServer(server, startupComebackPlayerServer{players: players})
 	api.RegisterWebviewServer(server, startupWebviewServer{})
-	api.RegisterFeedServer(server, startupFeedServer{players: players})
+	api.RegisterFeedServer(server, startupFeedServer{players: players, packs: packs})
 	api.RegisterTradeServer(server, startupTradeServer{players: players})
 	api.RegisterCardServer(server, startupCardServer{players: players})
 	api.RegisterSoloBattleServer(server, startupSoloBattleServer{players: players})

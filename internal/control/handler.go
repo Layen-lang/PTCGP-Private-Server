@@ -27,13 +27,14 @@ import (
 const maxBodyBytes = 1 << 16
 
 type Status struct {
-	Preparation *provision.State `json:"preparation,omitempty"`
-	CSRFToken   string           `json:"csrfToken,omitempty"`
-	Busy        bool             `json:"busy"`
-	Operation   string           `json:"operation,omitempty"`
-	Mode        string           `json:"mode"`
-	Server      ServerStatus     `json:"server"`
-	Android     AndroidStatus    `json:"android"`
+	ReopenDeluxePacks bool             `json:"reopenDeluxePacks"`
+	Preparation       *provision.State `json:"preparation,omitempty"`
+	CSRFToken         string           `json:"csrfToken,omitempty"`
+	Busy              bool             `json:"busy"`
+	Operation         string           `json:"operation,omitempty"`
+	Mode              string           `json:"mode"`
+	Server            ServerStatus     `json:"server"`
+	Android           AndroidStatus    `json:"android"`
 	// Step is the latest progress message of the running operation.
 	Step    string          `json:"step,omitempty"`
 	Managed []ManagedDevice `json:"managed,omitempty"`
@@ -196,6 +197,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeJSON(w, 200, devices)
 		}
+	case r.Method == http.MethodPut && r.URL.Path == "/api/control/deluxe-packs":
+		if h.validateMutation(w, r) {
+			h.deluxePacksSettings(w, r)
+		}
 	case r.Method == http.MethodGet && r.URL.Path == "/api/control/status":
 		h.status(w, r)
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/control/logs" || r.URL.Path == "/api/control/logs/export"):
@@ -300,6 +305,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
+	status.ReopenDeluxePacks = h.contentEnabled()
 	status.Managed = h.managedDevices()
 	h.storeStatus(status)
 	if h.preparation != nil {
@@ -337,6 +343,7 @@ func (h *Handler) action(w http.ResponseWriter, _ *http.Request, rawAction strin
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	status.ReopenDeluxePacks = h.contentEnabled()
 	status.Managed = h.managedDevices()
 	h.storeStatus(status)
 	h.journal.Record(string(action), "success", "Operation completed: "+string(action)+" in "+elapsed(started))

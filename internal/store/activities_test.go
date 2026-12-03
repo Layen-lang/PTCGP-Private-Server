@@ -27,7 +27,7 @@ func TestSoloBattleClearStatesFollowFinishedWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstClear, err := state.FinishSoloBattle(ctx, localPlayer.ID, token, 1)
+	firstClear, _, err := state.FinishSoloBattle(ctx, localPlayer.ID, token, 1, nil)
 	if err != nil || !firstClear {
 		t.Fatalf("finish firstClear=%v err=%v", firstClear, err)
 	}

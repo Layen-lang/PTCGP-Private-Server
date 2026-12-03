@@ -19,6 +19,7 @@ import (
 )
 
 type Runtime struct {
+	ReopenDeluxePacks    bool   `json:"reopenDeluxePacks"`
 	StrictMetadata       bool   `json:"strictMetadata"`
 	Address              string `json:"address"`
 	AdminAddress         string `json:"adminAddress"`
@@ -32,10 +33,18 @@ type Runtime struct {
 }
 
 type Android struct {
-	Serial        string   `json:"serial"`
-	Package       string   `json:"package"`
-	Activity      string   `json:"activity"`
-	RedirectHosts []string `json:"redirectHosts"`
+	Tailscale     *Tailscale `json:"tailscale,omitempty"`
+	Serial        string     `json:"serial"`
+	Package       string     `json:"package"`
+	Activity      string     `json:"activity"`
+	RedirectHosts []string   `json:"redirectHosts"`
+}
+
+// Tailscale is opt-in and restricted to one physical phone and two tailnet IPs.
+type Tailscale struct {
+	DeviceSerial string `json:"deviceSerial"`
+	ServerIP     string `json:"serverIP"`
+	PhoneIP      string `json:"phoneIP"`
 }
 
 type Data struct {
@@ -225,6 +234,11 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if c.Android.Tailscale != nil {
+		if err := c.Android.Tailscale.Validate(); err != nil {
+			return err
+		}
+	}
 	if c.SchemaVersion != 1 {
 		return fmt.Errorf("schemaVersion must be 1")
 	}

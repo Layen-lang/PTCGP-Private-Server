@@ -215,3 +215,10 @@ func protoSoloBattleTryResults(states []store.SoloBattleTryState) []*solopb.Solo
 func protoEventPower(state store.EventPowerState) *solopb.SoloBattleEventPower {
 	return &solopb.SoloBattleEventPower{EventId: state.EventID, Amount: state.Power, LastAutoHealedAt: timestamppb.New(state.UpdatedAt), AutoHealLimit: store.EventPowerLimit, HealSecPerPower: int64(store.EventPowerPeriod.Seconds()), ManualHealLimit: 8}
 }
+
+func soloBattleRewardPlan(players *player.Manager) store.SoloBattleRewardPlan {
+	return func(id string) (store.SoloBattleRewards, error) {
+		changes, err := players.SoloBattleRewardChanges(id)
+		return store.SoloBattleRewards{Changes: changes}, err
+	}
+}

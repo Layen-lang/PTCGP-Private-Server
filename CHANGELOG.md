@@ -6,6 +6,20 @@ revision for that game version.
 
 ## Unreleased
 
+### Optional local networking and gameplay extensions
+
+- Add opt-in phone-restricted Tailscale gameplay routing and an ARM64 phone
+  loopback relay, including build/package support and route restoration.
+- Retain the selected remote profile while its game host is running, allowing
+  phone app relaunch without opening the account again from the desktop.
+- Add simulated Wonder Pick trainers with rotating offers and a reversible
+  switch for the two retired Deluxe packs.
+- Preserve full per-slot deck presentation, explicitly selected premium stamina,
+  Premium off/on recharge progress and post-pack hourglass/gold balances.
+- Retain historical solo first-clear recovery, legacy Premium conversion and
+  regression coverage for rewards, mission packs, Pack Points and local content.
+
+
 ## [1.8.1.5] - 2026-11-30
 
 ### Added

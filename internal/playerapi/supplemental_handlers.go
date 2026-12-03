@@ -293,13 +293,17 @@ func tutorialUnpackOrder(players *player.Manager, profile player.Profile, packID
 	if transactionID == "" {
 		transactionID = uuid.NewString()
 	}
+	orderID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("tutorial-order:"+transactionID)).String()
+	return packUnpackOrder(players, profile, packID, opened, transactionID, orderID, timestamppb.Now())
+}
+
+func packUnpackOrder(players *player.Manager, profile player.Profile, packID string, opened store.OpeningPack, transactionID, orderID string, orderedAt *timestamppb.Timestamp) *packpb.PackUnpackOrder {
 	language := languageForProfile(profile)
 	produces := &orderpb.OrderResources{PackTableId: opened.TableID}
 	for _, cardID := range opened.Cards {
 		produces.CardInstances = append(produces.CardInstances, &itempb.CardInstance{CardInstance: tutorialCardInstance(players, cardID, language), Amount: 1})
 	}
-	orderID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("tutorial-order:"+transactionID)).String()
-	return &packpb.PackUnpackOrder{TransactionId: transactionID, OrderId: orderID, OrderedAt: timestamppb.Now(), Consumes: &orderpb.OrderResources{Packs: []*itempb.Pack{{Id: packID, Amount: 1}}}, Produces: produces, Lang: language, PackTableId: opened.TableID}
+	return &packpb.PackUnpackOrder{TransactionId: transactionID, OrderId: orderID, OrderedAt: orderedAt, Consumes: &orderpb.OrderResources{Packs: []*itempb.Pack{{Id: packID, Amount: 1}}}, Produces: produces, Lang: language, PackTableId: opened.TableID}
 }
 
 func tutorialPackTransactionID(playerID, tutorialID string, step int64, packID string) string {

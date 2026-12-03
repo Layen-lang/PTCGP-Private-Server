@@ -504,3 +504,102 @@ func TestOpeningAnAccountEnablesLocalModeFirst(t *testing.T) {
 		t.Fatal("launched on a device other than the one the user saw")
 	}
 }
+
+type remoteProfileHost struct {
+	*emulatorFake
+	retain bool
+}
+
+func (r *remoteProfileHost) retainProfileWhileHosting() bool { return r.retain }
+
+func TestRemoteProfileSurvivesAppExitAndAuthenticatesAgain(t *testing.T) {
+	for _, selected := range []bool{true, false} {
+		for _, connected := range []bool{true, false} {
+			t.Run(fmt.Sprintf("selected=%v/adb-connected=%v", selected, connected), func(t *testing.T) {
+				ctx := context.Background()
+				m, profiles := multiRunnerFixture(t)
+				m.SelectDevice(ctx, "Phone")
+				m.Action(ctx, ActionLocal)
+				if err := m.OpenPlayer(ctx, profiles[0].ID); err != nil {
+					t.Fatal(err)
+				}
+				original := m.devices["Phone"].(*emulatorFake)
+				remote := &remoteProfileHost{emulatorFake: original, retain: true}
+				m.devices["Phone"] = remote
+				auth, token, err := m.state.AuthorizeEmulator(ctx, "Phone", "phone-credentials", time.Hour)
+				if err != nil || auth.ID != profiles[0].ID {
+					t.Fatalf("initial authorization: %v", err)
+				}
+				m.now = func() time.Time { return time.Now().Add(time.Minute) }
+				if !selected {
+					m.SelectDevice(ctx, "Other")
+				}
+				remote.status.Android.Running = false
+				remote.status.Android.Connected = connected
+				if _, err := m.Status(ctx); err != nil {
+					t.Fatal(err)
+				}
+				reservation, err := m.state.EmulatorProfile(ctx, "Phone")
+				if err != nil || !reservation.Active || reservation.PlayerID != profiles[0].ID {
+					t.Fatalf("reservation dropped: %+v %v", reservation, err)
+				}
+				if _, err := m.state.PlayerBySession(ctx, token); err != nil {
+					t.Fatalf("poll revoked a valid session: %v", err)
+				}
+				auth, nextToken, err := m.state.AuthorizeEmulator(ctx, "Phone", "phone-credentials", time.Hour)
+				if err != nil || auth.ID != profiles[0].ID || nextToken == "" {
+					t.Fatalf("remote relaunch authorization failed: %v", err)
+				}
+				if err := m.state.SelectEmulatorPlayer(ctx, "Other", profiles[0].ID, true); !errors.Is(err, store.ErrPlayerInUse) {
+					t.Fatalf("remote profile lost exclusivity: %v", err)
+				}
+				m.selected = "Phone"
+				if _, err := m.Action(ctx, ActionOnline); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := m.state.AuthorizeEmulator(ctx, "Phone", "phone-credentials", time.Hour); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("Official allowed remote authorization: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestRemoteProfileIsReleasedWhenHostingStops(t *testing.T) {
+	ctx := context.Background()
+	m, profiles := multiRunnerFixture(t)
+	m.SelectDevice(ctx, "Phone")
+	m.Action(ctx, ActionLocal)
+	if err := m.OpenPlayer(ctx, profiles[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	remote := &remoteProfileHost{emulatorFake: m.devices["Phone"].(*emulatorFake), retain: true}
+	m.devices["Phone"] = remote
+	remote.status.Server.Running = false
+	if _, err := m.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := m.state.EmulatorProfile(ctx, "Phone")
+	if err != nil || reservation.Active {
+		t.Fatalf("stopped server retained account: %+v %v", reservation, err)
+	}
+}
+
+func TestOrdinaryEmulatorStillReleasesAccountAfterAppExit(t *testing.T) {
+	ctx := context.Background()
+	m, profiles := multiRunnerFixture(t)
+	m.SelectDevice(ctx, "MuMu")
+	m.Action(ctx, ActionLocal)
+	if err := m.OpenPlayer(ctx, profiles[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	m.now = func() time.Time { return time.Now().Add(time.Minute) }
+	m.devices["MuMu"].(*emulatorFake).status.Android.Running = false
+	if _, err := m.Status(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := m.state.EmulatorProfile(ctx, "MuMu")
+	if err != nil || reservation.Active {
+		t.Fatalf("ordinary emulator behavior changed: %+v %v", reservation, err)
+	}
+}
