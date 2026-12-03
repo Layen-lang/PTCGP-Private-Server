@@ -29,6 +29,7 @@ pub enum Route {
 
 /// Events pages send to the shell.
 pub enum PageEvent {
+    DeluxePacks(bool),
     Error(String),
     Refresh,
     Theme(ThemeSettings),
@@ -540,6 +541,7 @@ impl AppView {
         match event {
             PageEvent::Error(message) => self.error = message.clone(),
             PageEvent::Refresh => self.refresh(window, cx),
+            PageEvent::DeluxePacks(enabled) => { self.control.reopen_deluxe_packs = *enabled; cx.notify(); },
             PageEvent::Launching(true) => {
                 self.launching = true;
                 self.step = None;
@@ -901,7 +903,7 @@ impl AppView {
                 let managed: Vec<ManagedDevice> = self.control.managed.clone();
                 let devices = self.devices.clone();
                 let busy = self.controls_busy();
-                page.update(cx, |page, _| { page.system_dark = system_dark; page.set_devices(managed, devices, busy) });
+                page.update(cx, |page, _| { page.system_dark = system_dark; page.set_devices(managed, devices, busy, self.control.reopen_deluxe_packs) });
                 page.into_any_element()
             }
         }

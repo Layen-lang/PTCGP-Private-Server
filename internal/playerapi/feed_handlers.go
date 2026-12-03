@@ -14,6 +14,7 @@ import (
 	itemacquisitionpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/item_acquisition"
 	languagepb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/language"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -80,8 +81,15 @@ func (s startupFeedServer) HealChallengePowerV1(ctx context.Context, request *ap
 		}
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	profile, _ := s.players.Profile(ctx, current.ID)
-	return &api.FeedHealChallengePowerV1_Types_Response{ChallengePower: protoChallengePower(state), ItemAcquisitionResult: emptyItemAcquisitionResult(profile)}, nil
+	profile, err := s.players.Profile(ctx, current.ID)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot reload Wonder Hourglasses")
+	}
+	acquisition := emptyItemAcquisitionResult()
+	acquisition.ItemState.ChallengePowerChargers = []*itempb.ChallengePowerCharger{{
+		Type: itempb.ChallengePowerCharger_Types_TYPE_LARGE, Amount: ownedItemAmount(profile, "CHALLENGE_CHARGER_110030"),
+	}}
+	return &api.FeedHealChallengePowerV1_Types_Response{ChallengePower: protoChallengePower(state), ItemAcquisitionResult: acquisition}, nil
 }
 
 func (s startupFeedServer) SnoopV1(ctx context.Context, request *api.FeedSnoopV1_Types_Request) (*api.FeedSnoopV1_Types_Response, error) {
@@ -92,7 +100,7 @@ func (s startupFeedServer) SnoopV1(ctx context.Context, request *api.FeedSnoopV1
 	if request.GetFeedType() != feedpb.FeedType_FEED_TYPE_SOMEONE {
 		return nil, status.Error(codes.InvalidArgument, "only someone feeds can be snooped")
 	}
-	state, _, err := s.players.SnoopFeed(ctx, current.ID, request.GetFeedId(), request.GetUsedForRevivalChallengePower())
+	state, _, err := s.players.SnoopFeed(ctx, current.ID, request.GetFeedId())
 	if err != nil {
 		if errors.Is(err, store.ErrInsufficientInventory) {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
@@ -110,12 +118,19 @@ func (s startupFeedServer) SnoopV1(ctx context.Context, request *api.FeedSnoopV1
 	return &api.FeedSnoopV1_Types_Response{ChallengePower: protoChallengePower(state), Timeline: timeline, ItemAcquisitionResult: snoopItemAcquisitionResult(profile)}, nil
 }
 
+var simulatedTrainerNames = []string{"Avery (CPU)", "Kit (CPU)", "Sam (CPU)", "Robin (CPU)", "Riley (CPU)", "Alex (CPU)", "Jules (CPU)", "Morgan (CPU)"}
+
+func (s startupFeedServer) simulatedFeed(ordinal int64) (store.SimulatedFeed, error) {
+	packID, cards, err := s.packs.DrawWonderPick(ordinal)
+	return store.SimulatedFeed{PackID: packID, Cards: cards, Trainer: simulatedTrainerNames[ordinal%int64(len(simulatedTrainerNames))]}, err
+}
+
 func (s startupFeedServer) feedTimeline(ctx context.Context) (*feedpb.FeedTimeline, *feedpb.ChallengePower, error) {
 	current, err := currentPlayer(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, err := s.players.FeedEntries(ctx, current.ID)
+	entries, err := s.players.FeedEntries(ctx, current.ID, s.simulatedFeed)
 	if err != nil {
 		return nil, nil, status.Error(codes.Internal, "cannot load feed timeline")
 	}
@@ -123,13 +138,32 @@ func (s startupFeedServer) feedTimeline(ctx context.Context) (*feedpb.FeedTimeli
 	if err != nil {
 		return nil, nil, status.Error(codes.Internal, "cannot load challenge power")
 	}
-	timeline := &feedpb.FeedTimeline{TimelineId: "local-feed", RenewAfter: timestamppb.New(time.Now().Add(5 * time.Minute))}
+	summary, err := s.players.ProfileSummary(ctx, current.ID)
+	if err != nil {
+		return nil, nil, status.Error(codes.Internal, "cannot load Wonder Pick language")
+	}
+	viewerLanguage := languageForProfile(player.Profile{Settings: summary.Settings})
+	now := time.Now()
+	nextRefresh := now.Add(5 * time.Minute)
+	if nextHour := now.Truncate(time.Hour).Add(time.Hour); nextHour.Before(nextRefresh) {
+		nextRefresh = nextHour
+	}
+	timelineID := fmt.Sprintf("local-feed:%d", now.Unix()/3600)
+	timeline := &feedpb.FeedTimeline{TimelineId: timelineID, RenewAfter: timestamppb.New(nextRefresh)}
 	for _, entry := range entries {
-		owner, profileErr := s.players.Profile(ctx, entry.OwnerID)
-		if profileErr != nil {
-			continue
+		feedLanguage := viewerLanguage
+		var sharedBy *feedpb.FeedSharedPlayer
+		if entry.SimulatedTrainer != "" {
+			trainerID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("simulated-trainer:"+entry.SimulatedTrainer)).String()
+			sharedBy = &feedpb.FeedSharedPlayer{PlayerId: trainerID, Nickname: entry.SimulatedTrainer, IconId: "PROFILE_ICON_100140_KABIGON"}
+		} else {
+			owner, profileErr := s.players.Profile(ctx, entry.OwnerID)
+			if profileErr != nil {
+				continue
+			}
+			feedLanguage = languageForProfile(owner)
+			sharedBy = &feedpb.FeedSharedPlayer{PlayerId: owner.Player.ID, Nickname: owner.Player.DisplayName, IconId: owner.Settings.IconID}
 		}
-		feedLanguage := languageForProfile(owner)
 		contents := &feedpb.FeedContents{Lang: feedLanguage}
 		maxCost := int64(1)
 		disabledCard := false
@@ -150,12 +184,16 @@ func (s startupFeedServer) feedTimeline(ctx context.Context) (*feedpb.FeedTimeli
 			contents.Cards = append(contents.Cards, &feedpb.FeedElementCard{CardId: cardID, Lang: feedLanguage, Disable: disabled, ExpansionId: expansion})
 			disabledCard = disabledCard || disabled
 		}
-		challengeInfo := &feedpb.FeedChallengeInfo{StartAt: timestamppb.New(entry.CreatedAt), EndAt: timestamppb.New(entry.CreatedAt.Add(store.FeedLifetime)), RemainingCount: 1, RequireFeedStamina: maxCost, NextChallengeNum: 1, IsSnooping: entry.Snooping}
+		expiresAt := entry.CreatedAt.Add(store.FeedLifetime)
+		if entry.Snooping && expiresAt.Before(now) {
+			expiresAt = nextRefresh
+		}
+		challengeInfo := &feedpb.FeedChallengeInfo{StartAt: timestamppb.New(entry.CreatedAt), EndAt: timestamppb.New(expiresAt), RemainingCount: 1, RequireFeedStamina: maxCost, NextChallengeNum: 1, IsSnooping: entry.Snooping}
 		if entry.ChallengedCardID != "" {
 			challengeInfo.RemainingCount = 0
 			challengeInfo.NextChallengeNum = 2
 		}
-		timeline.SomeoneFeeds = append(timeline.SomeoneFeeds, &feedpb.SomeoneFeed{SomeoneFeedId: entry.ID, Contents: contents, ChallengeInfo: challengeInfo, PackId: entry.PackID, Player: &feedpb.FeedSharedPlayer{PlayerId: owner.Player.ID, Nickname: owner.Player.DisplayName, IconId: owner.Settings.IconID}})
+		timeline.SomeoneFeeds = append(timeline.SomeoneFeeds, &feedpb.SomeoneFeed{SomeoneFeedId: entry.ID, Contents: contents, ChallengeInfo: challengeInfo, PackId: entry.PackID, Player: sharedBy})
 	}
 	return timeline, protoChallengePower(state), nil
 }
@@ -230,4 +268,13 @@ func rarityFeedCost(rarity int) int64 {
 		return 2
 	}
 	return 1
+}
+
+func ownedItemAmount(profile player.Profile, id string) uint64 {
+	for _, owned := range profile.Items {
+		if owned.Definition.ID == id {
+			return uint64(owned.Quantity)
+		}
+	}
+	return 0
 }

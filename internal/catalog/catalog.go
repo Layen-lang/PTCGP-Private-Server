@@ -1926,3 +1926,9 @@ func localized(value string) string {
 	value = markup.ReplaceAllString(value, "")
 	return strings.TrimSpace(strings.Join(strings.Fields(value), " "))
 }
+
+const (
+	PremiumPassID      = "PREMIUM_PASS"
+	PremiumPackPowerID = "PACK_POWER_PREMIUM"
+	PremiumShopID      = "PREMIUM"
+)

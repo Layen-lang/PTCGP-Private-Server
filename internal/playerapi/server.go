@@ -76,7 +76,7 @@ func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catal
 	}
 	server := grpc.NewServer(serverOptions...)
 	api.RegisterSystemServer(server, service)
-	registerStartupReadServers(server, players)
+	registerStartupReadServers(server, players, packs)
 	registerStatefulReadServers(server, players, packs, master)
 	registerSupplementalServers(server, players, packs)
 	registerSimpleServers(server, players)
@@ -136,10 +136,15 @@ func (s *Server) LoginV1(ctx context.Context, _ *api.SystemLoginV1_Types_Request
 	if err != nil {
 		return nil, err
 	}
+	soloChanges, err := s.players.RestoreSoloBattleRewards(ctx, profile.Player.ID, soloBattleRewardPlan(s.players))
+	if err != nil {
+		return nil, status.Error(codes.Internal, "cannot repair solo battle rewards")
+	}
 	starterChanges, err := s.players.GrantStarterInventory(ctx, profile.Player.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "starter inventory unavailable")
 	}
+	starterChanges = append(starterChanges, soloChanges...)
 	if len(starterChanges) > 0 {
 		profile, err = s.players.Profile(ctx, profile.Player.ID)
 		if err != nil {

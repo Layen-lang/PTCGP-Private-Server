@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -21,6 +22,7 @@ type FeedEntry struct {
 	CreatedAt           time.Time
 	Snooping            bool
 	ChallengedCardID    string
+	SimulatedTrainer    string
 }
 
 type ChallengeState struct {
@@ -32,38 +34,47 @@ func (s *Store) FeedEntries(ctx context.Context, viewerID string, limit int) ([]
 	if limit <= 0 || limit > 16 {
 		limit = 16
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT f.entry_id,f.player_id,o.pack_id,f.created_at,fs.feed_id IS NOT NULL,COALESCE(fc.card_id,'') FROM feed_entries f JOIN pack_openings o ON o.opening_id=f.opening_id LEFT JOIN feed_snoops fs ON fs.player_id=? AND fs.feed_id=f.entry_id LEFT JOIN feed_challenges fc ON fc.player_id=? AND fc.feed_id=f.entry_id WHERE f.player_id<>? AND f.created_at>? ORDER BY f.created_at DESC LIMIT ?`, viewerID, viewerID, viewerID, s.now().UTC().Add(-FeedLifetime).Unix(), limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT f.entry_id,f.player_id,COALESCE(n.pack_id,o.pack_id),f.created_at,
+		fs.feed_id IS NOT NULL,COALESCE(fc.card_id,''),COALESCE(n.nickname,''),COALESCE(n.cards_json,'')
+		FROM feed_entries f LEFT JOIN pack_openings o ON o.opening_id=f.opening_id
+		LEFT JOIN simulated_feed_entries n ON n.feed_id=f.entry_id
+		LEFT JOIN feed_snoops fs ON fs.player_id=? AND fs.feed_id=f.entry_id
+		LEFT JOIN feed_challenges fc ON fc.player_id=? AND fc.feed_id=f.entry_id
+		WHERE ((n.feed_id IS NOT NULL AND f.player_id=?) OR (o.opening_id IS NOT NULL AND f.player_id<>?))
+		AND (f.created_at>? OR fs.feed_id IS NOT NULL)
+		ORDER BY fs.feed_id IS NOT NULL DESC, n.feed_id IS NOT NULL, f.created_at DESC, f.entry_id LIMIT ?`,
+		viewerID, viewerID, viewerID, viewerID, s.now().UTC().Add(-FeedLifetime).Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
 	var result []FeedEntry
+	defer rows.Close()
 	for rows.Next() {
 		var value FeedEntry
 		var created int64
-		if err := rows.Scan(&value.ID, &value.OwnerID, &value.PackID, &created, &value.Snooping, &value.ChallengedCardID); err != nil {
+		var cards string
+		if err := rows.Scan(&value.ID, &value.OwnerID, &value.PackID, &created, &value.Snooping, &value.ChallengedCardID, &value.SimulatedTrainer, &cards); err != nil {
 			return nil, err
+		}
+		if value.SimulatedTrainer != "" {
+			if err := json.Unmarshal([]byte(cards), &value.Cards); err != nil {
+				return nil, err
+			}
 		}
 		value.CreatedAt = time.Unix(created, 0).UTC()
 		result = append(result, value)
 	}
-	if err := rows.Close(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
 	for index := range result {
-		cardRows, err := s.db.QueryContext(ctx, `SELECT card_id FROM pack_opening_cards WHERE opening_id=(SELECT opening_id FROM feed_entries WHERE entry_id=?) AND pack_index=0 ORDER BY slot_index`, result[index].ID)
-		if err != nil {
-			return nil, err
-		}
-		for cardRows.Next() {
-			var cardID string
-			if err := cardRows.Scan(&cardID); err != nil {
-				cardRows.Close()
+		if result[index].SimulatedTrainer == "" {
+			cards, err := s.sharedFeedCards(ctx, result[index].ID)
+			if err != nil {
 				return nil, err
 			}
-			result[index].Cards = append(result[index].Cards, cardID)
-		}
-		if err := cardRows.Close(); err != nil {
-			return nil, err
+			result[index].Cards = cards
 		}
 	}
 	filtered := result[:0]
@@ -103,7 +114,10 @@ func (s *Store) BeginFeedSnoop(ctx context.Context, playerID, feedID string, cos
 	}
 
 	var available int
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_entries f WHERE f.entry_id=? AND f.player_id<>? AND f.created_at>? AND NOT EXISTS(SELECT 1 FROM feed_challenges fc WHERE fc.player_id=? AND fc.feed_id=f.entry_id))`, feedID, playerID, s.now().UTC().Add(-FeedLifetime).Unix(), playerID).Scan(&available)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_entries f LEFT JOIN simulated_feed_entries n ON n.feed_id=f.entry_id
+		WHERE f.entry_id=? AND ((n.feed_id IS NOT NULL AND f.player_id=?) OR (f.opening_id IS NOT NULL AND f.player_id<>?))
+		AND f.created_at>? AND NOT EXISTS(SELECT 1 FROM feed_challenges fc WHERE fc.player_id=? AND fc.feed_id=f.entry_id))`,
+		feedID, playerID, playerID, s.now().UTC().Add(-FeedLifetime).Unix(), playerID).Scan(&available)
 	if err != nil {
 		return ChallengeState{}, false, err
 	}
@@ -119,6 +133,9 @@ func (s *Store) BeginFeedSnoop(ctx context.Context, playerID, feedID string, cos
 	if state.Power < cost {
 		return ChallengeState{}, false, fmt.Errorf("%w: challenge power", ErrInsufficientInventory)
 	}
+	if state.Power == ChallengePowerLimit {
+		state.UpdatedAt = now
+	}
 	state.Power -= cost
 	if _, err := tx.ExecContext(ctx, `UPDATE player_challenge_state SET power=?,power_updated_at=? WHERE player_id=?`, state.Power, state.UpdatedAt.Unix(), playerID); err != nil {
 		return ChallengeState{}, false, err
@@ -129,10 +146,19 @@ func (s *Store) BeginFeedSnoop(ctx context.Context, playerID, feedID string, cos
 	return state, false, tx.Commit()
 }
 
-func (s *Store) FeedEntry(ctx context.Context, feedID string) (FeedEntry, error) {
+func (s *Store) FeedEntry(ctx context.Context, playerID, feedID string) (FeedEntry, error) {
 	var value FeedEntry
 	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT f.entry_id,f.player_id,o.pack_id,f.created_at FROM feed_entries f JOIN pack_openings o ON o.opening_id=f.opening_id WHERE f.entry_id=?`, feedID).Scan(&value.ID, &value.OwnerID, &value.PackID, &created)
+	var cards string
+	err := s.db.QueryRowContext(ctx, `SELECT f.entry_id,f.player_id,COALESCE(n.pack_id,o.pack_id),f.created_at,
+		fs.feed_id IS NOT NULL,COALESCE(n.nickname,''),COALESCE(n.cards_json,'')
+		FROM feed_entries f LEFT JOIN pack_openings o ON o.opening_id=f.opening_id
+		LEFT JOIN simulated_feed_entries n ON n.feed_id=f.entry_id
+		LEFT JOIN feed_snoops fs ON fs.player_id=? AND fs.feed_id=f.entry_id
+		WHERE f.entry_id=? AND ((n.feed_id IS NOT NULL AND f.player_id=?) OR (o.opening_id IS NOT NULL AND f.player_id<>?))
+		AND (f.created_at>? OR fs.feed_id IS NOT NULL)`,
+		playerID, feedID, playerID, playerID, s.now().UTC().Add(-FeedLifetime).Unix()).
+		Scan(&value.ID, &value.OwnerID, &value.PackID, &created, &value.Snooping, &value.SimulatedTrainer, &cards)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FeedEntry{}, ErrNotFound
 	}
@@ -140,38 +166,49 @@ func (s *Store) FeedEntry(ctx context.Context, feedID string) (FeedEntry, error)
 		return FeedEntry{}, err
 	}
 	value.CreatedAt = time.Unix(created, 0).UTC()
+	if value.SimulatedTrainer != "" {
+		err = json.Unmarshal([]byte(cards), &value.Cards)
+	} else {
+		value.Cards, err = s.sharedFeedCards(ctx, feedID)
+	}
+	return value, err
+}
+
+func (s *Store) sharedFeedCards(ctx context.Context, feedID string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT card_id FROM pack_opening_cards WHERE opening_id=(SELECT opening_id FROM feed_entries WHERE entry_id=?) AND pack_index=0 ORDER BY slot_index`, feedID)
 	if err != nil {
-		return FeedEntry{}, err
+		return nil, err
 	}
 	defer rows.Close()
+	var cards []string
 	for rows.Next() {
 		var cardID string
 		if err := rows.Scan(&cardID); err != nil {
-			return FeedEntry{}, err
+			return nil, err
 		}
-		value.Cards = append(value.Cards, cardID)
+		cards = append(cards, cardID)
 	}
-	return value, rows.Err()
+	return cards, rows.Err()
 }
 
 func (s *Store) ChallengeState(ctx context.Context, playerID string) (ChallengeState, error) {
 	now := s.now().UTC()
-	var state ChallengeState
-	var updated int64
-	err := s.db.QueryRowContext(ctx, `SELECT power,power_updated_at FROM player_challenge_state WHERE player_id=?`, playerID).Scan(&state.Power, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		state = ChallengeState{Power: ChallengePowerLimit, UpdatedAt: now}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO player_challenge_state(player_id,power,power_updated_at) VALUES(?,?,?)`, playerID, state.Power, now.Unix())
-		return state, err
-	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ChallengeState{}, err
 	}
-	state.UpdatedAt = time.Unix(updated, 0).UTC()
-	state.Power, state.UpdatedAt = regeneratedPower(state.Power, state.UpdatedAt, now, ChallengePowerLimit, ChallengePowerPeriod)
-	_, err = s.db.ExecContext(ctx, `UPDATE player_challenge_state SET power=?,power_updated_at=? WHERE player_id=?`, state.Power, state.UpdatedAt.Unix(), playerID)
-	return state, err
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO player_challenge_state(player_id,power,power_updated_at) VALUES(?,?,?) ON CONFLICT(player_id) DO NOTHING`, playerID, ChallengePowerLimit, now.Unix()); err != nil {
+		return ChallengeState{}, err
+	}
+	state, err := challengeStateTx(ctx, tx, playerID, now)
+	if err != nil {
+		return ChallengeState{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE player_challenge_state SET power=?,power_updated_at=? WHERE player_id=?`, state.Power, state.UpdatedAt.Unix(), playerID); err != nil {
+		return ChallengeState{}, err
+	}
+	return state, tx.Commit()
 }
 
 func (s *Store) CommitFeedChallenge(ctx context.Context, playerID, feedID, transactionID, cardID string, cost int64) (ChallengeState, bool, error) {
@@ -196,6 +233,16 @@ func (s *Store) CommitFeedChallenge(ctx context.Context, playerID, feedID, trans
 		return ChallengeState{}, false, err
 	}
 	now := s.now().UTC()
+	var available bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feed_entries f LEFT JOIN simulated_feed_entries n ON n.feed_id=f.entry_id
+		WHERE f.entry_id=? AND ((n.feed_id IS NOT NULL AND f.player_id=?) OR (f.opening_id IS NOT NULL AND f.player_id<>?))
+		AND (f.created_at>? OR EXISTS(SELECT 1 FROM feed_snoops fs WHERE fs.feed_id=f.entry_id AND fs.player_id=?)))`,
+		feedID, playerID, playerID, now.Add(-FeedLifetime).Unix(), playerID).Scan(&available); err != nil {
+		return ChallengeState{}, false, err
+	}
+	if !available {
+		return ChallengeState{}, false, fmt.Errorf("%w: feed is unavailable", ErrRuleViolation)
+	}
 	state, err := challengeStateTx(ctx, tx, playerID, now)
 	if err != nil {
 		return ChallengeState{}, false, err
@@ -210,6 +257,9 @@ func (s *Store) CommitFeedChallenge(ctx context.Context, playerID, feedID, trans
 	}
 	if state.Power < chargedCost {
 		return ChallengeState{}, false, fmt.Errorf("%w: challenge power", ErrInsufficientInventory)
+	}
+	if chargedCost > 0 && state.Power == ChallengePowerLimit {
+		state.UpdatedAt = now
 	}
 	state.Power -= chargedCost
 	if _, err := tx.ExecContext(ctx, `UPDATE player_challenge_state SET power=?,power_updated_at=? WHERE player_id=?`, state.Power, state.UpdatedAt.Unix(), playerID); err != nil {

@@ -123,6 +123,7 @@ func (r *NativeRunner) stopHosted(name string) error {
 
 // StopHostedServers stops every in-process server, for panel shutdown.
 func StopHostedServers() {
+	stopTailnetBridges()
 	hosted.Lock()
 	servers := make([]*hostedServer, 0, len(hosted.servers))
 	for key, server := range hosted.servers {

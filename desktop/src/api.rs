@@ -217,6 +217,7 @@ pub struct AndroidStatus {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlStatus {
+    pub reopen_deluxe_packs: bool,
     pub preparation: Option<PreparationState>,
     pub csrf_token: String,
     pub busy: bool,
@@ -570,6 +571,9 @@ impl Api {
     pub fn control_logs(&self) -> Result<ControlLogs> { self.json("GET", "/api/control/logs", None, Csrf::None) }
     pub fn control_logs_export(&self) -> Result<String> {
         Ok(self.agent.get(&self.url("/api/control/logs/export")).call()?.into_string()?)
+    }
+    pub fn set_deluxe_packs(&self, enabled: bool) -> Result<Value> {
+        self.json("PUT", "/api/control/deluxe-packs", Some(serde_json::json!({"enabled":enabled})), Csrf::Control)
     }
     pub fn pvp(&self) -> Result<PvpView> { self.json("GET", "/api/control/pvp", None, Csrf::None) }
     pub fn save_pvp_settings(&self, settings: &PvpSettings) -> Result<PvpSettings> {

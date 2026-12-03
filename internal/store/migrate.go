@@ -340,6 +340,14 @@ CREATE TABLE IF NOT EXISTS player_pack_state (
   pack_power_updated_at INTEGER NOT NULL,
   poke_gold INTEGER NOT NULL DEFAULT 0 CHECK(poke_gold >= 0)
 );
+CREATE TABLE IF NOT EXISTS player_premium_pass (
+  player_id TEXT PRIMARY KEY REFERENCES players(player_id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+  started_at INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL,
+  power INTEGER NOT NULL CHECK(power >= 0),
+  power_updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS player_passes (
   player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
   pass_id TEXT NOT NULL,
@@ -471,6 +479,12 @@ CREATE TABLE IF NOT EXISTS feed_entries (
   created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS feed_entries_opening_unique ON feed_entries(opening_id) WHERE opening_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS simulated_feed_entries (
+  feed_id TEXT PRIMARY KEY REFERENCES feed_entries(entry_id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL,
+  nickname TEXT NOT NULL,
+  cards_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS player_challenge_state (
   player_id TEXT PRIMARY KEY REFERENCES players(player_id) ON DELETE CASCADE,
   power INTEGER NOT NULL CHECK(power >= 0),
@@ -657,6 +671,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"display_order", "INTEGER NOT NULL DEFAULT 0"}, {"energy_types", "TEXT NOT NULL DEFAULT ''"},
 		{"deck_case_type", "INTEGER NOT NULL DEFAULT 0"}, {"deck_shield_id", "TEXT NOT NULL DEFAULT ''"},
 		{"coin_skin_id", "TEXT NOT NULL DEFAULT ''"}, {"play_mat_id", "TEXT NOT NULL DEFAULT ''"},
+		{"presentation", "BLOB NOT NULL DEFAULT X''"},
 		{"main_cards", "TEXT NOT NULL DEFAULT ''"}, {"public_setting", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := ensureColumn(ctx, s.db, "player_decks", column.name, column.kind); err != nil {
@@ -705,6 +720,9 @@ func (s *Store) migrate(ctx context.Context) error {
 				return err
 			}
 		}
+	}
+	if err := s.applyPocketLocalPassMigration(ctx); err != nil {
+		return err
 	}
 	return s.applyTutorialCompletionMigration(ctx)
 }

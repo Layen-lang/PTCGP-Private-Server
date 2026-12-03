@@ -19,7 +19,12 @@ Backend / control panel (ptcgp-server.exe)
   └── per-device mode, process state, recovery, and traffic history
 ```
 
-Each game reaches its own server through an ADB reverse tunnel. The panel
+Each game normally reaches its own server through an ADB reverse tunnel.
+An optional Tailscale mode retains a phone loopback listener, supplied by a
+checksum-verified root relay, and forwards its TLS connection through the phone's
+current Android VPN network to a phone-restricted listener on the PC's Tailscale
+IP. That listener forwards to the same per-device loopback game endpoint.
+Gameplay in this mode continues after ADB disconnects. The panel
 manages shared profiles directly and routes live traffic requests to the
 selected device's administration endpoint.
 

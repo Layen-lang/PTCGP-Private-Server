@@ -97,10 +97,11 @@ func (h *Handler) ensureLocal(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The saved mode survives an emulator restart, but its hosts mount,
-	// certificates and tunnels do not: also require the routing itself.
-	if status.Mode == "local" && status.Server.Running && status.Android.Connected && status.Android.Routing == "local" {
-		// A newer PvP engine host than the device's is installed by Local again.
+	pending := false
+	if runner, ok := h.runner.(interface{ DeluxePacksPending() bool }); ok {
+		pending = runner.DeluxePacksPending()
+	}
+	if status.Mode == "local" && status.Server.Running && status.Android.Connected && status.Android.Routing == "local" && !pending {
 		stale, ok := h.runner.(interface{ PvpLoaderStale(context.Context) bool })
 		if !ok || !stale.PvpLoaderStale(ctx) {
 			return nil

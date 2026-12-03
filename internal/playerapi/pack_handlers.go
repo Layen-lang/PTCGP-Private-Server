@@ -124,14 +124,24 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 	if requested != 1 && requested != 10 {
 		return nil, status.Error(codes.InvalidArgument, "amount must be ONE or TEN")
 	}
+	var premiumRequested *int64
+	if len(request.GetUsePowers()) > 0 {
+		amount := int64(0)
+		for _, power := range request.GetUsePowers() {
+			if power.GetPowerId() == catalog.PremiumPackPowerID {
+				amount += power.GetAmount()
+			}
+		}
+		premiumRequested = &amount
+	}
 	var chargers uint64
 	for _, charger := range request.GetHealItems().GetChargers() {
 		chargers += charger.GetAmount()
 	}
-	opening, replayed, err := s.packs.Open(ctx, packlab.OpenInput{PlayerID: resolved.ID, TransactionID: request.GetTransactionId(), ProductID: request.GetProductId(), RequestedCount: requested, Share: request.GetDoShare(), HealPokeGold: request.GetHealItems().GetVcAmount(), HealChargers: int64(chargers)})
+	opening, replayed, err := s.packs.Open(ctx, packlab.OpenInput{PlayerID: resolved.ID, TransactionID: request.GetTransactionId(), ProductID: request.GetProductId(), RequestedCount: requested, Share: request.GetDoShare(), HealPokeGold: request.GetHealItems().GetVcAmount(), HealChargers: int64(chargers), PremiumRequested: premiumRequested})
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrInsufficientResources):
+		case errors.Is(err, store.ErrInsufficientResources), errors.Is(err, store.ErrPremiumPassRequired):
 			return nil, status.Error(codes.FailedPrecondition, "insufficient local pack power or Poke Gold")
 		case errors.Is(err, packlab.ErrInvalidRule), errors.Is(err, catalog.ErrUnknownID):
 			return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -196,6 +206,17 @@ func (s packShopServer) PurchaseV2(ctx context.Context, request *api.PackShopPur
 	}
 	response.ItemAcquisitionResult = packPurchaseAcquisition(profile, acquired, acquiredCardCounts, opening, cardLanguage)
 	applyCardDrops(response.ItemAcquisitionResult, drops, profile)
+	// Include balances that were consumed as well as the newly acquired cards.
+	// Without these fields, the phone keeps displaying its old hourglass count.
+	if chargers > 0 {
+		response.ItemAcquisitionResult.ItemState.PackPowerChargers = []*item.PackPowerCharger{{Type: item.PackPowerCharger_Types_TYPE_LARGE, Amount: ownedItemAmount(profile, store.PackHourglassID)}}
+	}
+	for _, currency := range profile.Currencies {
+		if currency.Definition.ID == store.PokeGoldFreeID || currency.Definition.ID == store.PokeGoldPaidID {
+			response.ItemAcquisitionResult.PokeGoldStates = append(response.ItemAcquisitionResult.PokeGoldStates, &item.PokeGold{Paid: currency.Definition.ID == store.PokeGoldPaidID, Amount: uint64(currency.Quantity)})
+		}
+	}
+
 	if state, err := s.packs.State(ctx, resolved.ID); err == nil {
 		response.PackPowers = packPowers(s.master, state)
 	}

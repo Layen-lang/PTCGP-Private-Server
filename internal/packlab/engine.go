@@ -26,6 +26,7 @@ const (
 )
 
 type OpenInput struct {
+	PremiumRequested                   *int64
 	PlayerID, TransactionID, ProductID string
 	RequestedCount                     int
 	Share                              bool
@@ -50,10 +51,11 @@ type Engine struct {
 	state              *store.Store
 	catalog            *catalog.Catalog
 	rarityCodesByLabel map[string]map[int]struct{}
+	wonderPickPackIDs  []string
 }
 
 func New(state *store.Store, master *catalog.Catalog) *Engine {
-	return &Engine{state: state, catalog: master, rarityCodesByLabel: catalogRarityCodes(master)}
+	return &Engine{state: state, catalog: master, rarityCodesByLabel: catalogRarityCodes(master), wonderPickPackIDs: wonderPickPackIDs(master)}
 }
 
 func (e *Engine) Rule(ctx context.Context) (store.PackRule, error) {
@@ -181,7 +183,7 @@ func (e *Engine) Open(ctx context.Context, input OpenInput) (store.PackOpening, 
 	if err != nil {
 		return store.PackOpening{}, false, err
 	}
-	return e.state.CommitPackOpening(ctx, store.CommitPackOpening{Opening: opening, CeilGroup: pack.CeilGroupID, Share: input.Share, MaxPower: maximum, HealPeriod: period, Heal: heal, Premium: e.PremiumPower()})
+	return e.state.CommitPackOpening(ctx, store.CommitPackOpening{Opening: opening, CeilGroup: pack.CeilGroupID, Share: input.Share, MaxPower: maximum, HealPeriod: period, Heal: heal, Premium: e.PremiumPower(), PremiumRequested: input.PremiumRequested})
 }
 
 func (e *Engine) History(ctx context.Context, playerID string, limit int) ([]store.PackOpening, error) {

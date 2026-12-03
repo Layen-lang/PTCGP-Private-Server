@@ -48,6 +48,9 @@ func (r *NativeRunner) processPID(name, executable string) int {
 }
 
 func (r *NativeRunner) stopProcess(name, executable string) error {
+	if name == "server" {
+		r.stopTailnetBridge()
+	}
 	if r.hosts(name) {
 		return r.stopHosted(name)
 	}

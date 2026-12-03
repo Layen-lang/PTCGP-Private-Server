@@ -158,3 +158,83 @@ Windows-style option names are case-insensitive. Example:
 ```bat
 ptcgp-private-server.exe status -Serial 127.0.0.1:5555 -Json
 ```
+
+## Tailscale phone access
+
+An optional local override enables direct gameplay for one physical phone:
+
+```
+{
+  "android": {
+    "tailscale": {
+      "deviceSerial": "PHONE1234",
+      "serverIP": "100.80.0.10",
+      "phoneIP": "100.80.0.20"
+    }
+  }
+}
+```
+
+Use the physical Android serial (ro.serialno) and each device's IPv4 Tailscale
+address. Restart the desktop panel, connect the phone through ADB, select it,
+and open the desired account. Setup checks the phone identity and applies
+the normal game integration, retaining loopback hosts routing for Android
+startup services. The bundled ARM64 phone relay listens on 127.0.0.1:443 and
+forwards the traffic through Tailscale to the PC.
+
+The panel starts a raw TCP bridge on the PC's Tailscale IP, port 443, pointing
+to that phone's loopback game endpoint. Only the configured phone's Tailscale
+source IP is admitted. TLS and HTTP/2 pass through unchanged. Other Android
+devices keep using ADB tunnels; administration services remain on loopback.
+The phone relay uses the existing temporary root to bind port 443 and selects
+the current Android VPN network explicitly. It does not change the phone's
+VPN settings or expose a phone listener to other devices.
+
+After setup and login, ADB may disconnect: gameplay uses Tailscale directly.
+The PC must remain awake with the server and Tailscale connected. The existing
+temporary-root and phone integration must remain active. Rebooting the phone,
+changing profiles, or reapplying setup requires reconnecting it for setup.
+If Wireless debugging changes port, select the newly connected phone in the
+desktop panel before opening its account.
+
+Official or Stop stops the owned phone relay, closes the remote bridge and
+restores the normal Android routing. PID reuse is guarded by the exact relay
+command line and the bundled binary is checked by SHA-256 before execution. If the phone is unreachable, Stop still closes the bridge/server and
+defers phone restoration until reconnection. Do not close the server while
+expecting to play remotely. To disable remote mode, remove android.tailscale
+from server.local.json, restart the panel, reconnect and reopen the phone's
+account so the normal ADB routing is applied again.
+
+
+Build the bundled phone component with the existing Go toolchain:
+
+```
+$env:GOOS = 'linux'
+$env:GOARCH = 'arm64'
+$env:CGO_ENABLED = '0'
+go build -trimpath -ldflags '-s -w' -o <runtime>/bin/ptcgp-phone-relay ./cmd/ptcgp-phone-relay
+```
+
+Then build the Windows backend with GOOS/GOARCH restored to windows/amd64.
+The component is deployed during normal phone setup; no Android APK or
+additional third-party program is installed.
+
+Remote app relaunch:
+- While a configured Tailscale game host is running, its selected account stays
+  reserved even if the Android game closes or ADB disconnects. Launch the game
+  directly on the phone to authenticate again; Open account is only needed to
+  establish or change the selected account.
+- Official, Stop and ending hosting release the reservation. Ordinary emulator
+  sessions retain their existing automatic release after the game closes.
+- This fixes the former GUI polling behavior that revoked the account/session
+  after app exit and caused a fresh launch to require Open account again.
+
+The remote listener is opt-in and accepts only the configured phone over a
+private Tailscale network. The panel and administration listeners remain on
+loopback; no public-interface listener or Internet port forwarding is added.
+The tailnet access policy must allow this phone to reach the PC's TCP port 443.
+
+The PvP engine introduced in 1.8.1.5 uses its separate upstream ADB engine
+connection. This relay currently covers login, collection, packs and solo play;
+remote PvP engine transport is not included. USB or Wi-Fi ADB is still needed
+for that engine connection.

@@ -2,6 +2,7 @@ package playerapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -212,6 +213,9 @@ func (s startupMissionServer) CompleteV2(ctx context.Context, request *api.Missi
 	}
 	rewards, recipes, err := s.players.ClaimMissions(ctx, current.ID, request.GetMissionIds())
 	if err != nil {
+		if errors.Is(err, store.ErrPremiumPassRequired) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
@@ -228,6 +232,9 @@ func (s startupMissionServer) CompleteGroupRewardStepV1(ctx context.Context, req
 	}
 	rewards, err := s.players.ClaimMissionGroupSteps(ctx, current.ID, request.GetMissionGroupRewardStepIds())
 	if err != nil {
+		if errors.Is(err, store.ErrPremiumPassRequired) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))

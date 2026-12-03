@@ -31,6 +31,7 @@ if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin') | Out-Null
 Copy-Item -LiteralPath (Join-Path $Build 'ptcgp-private-server.exe') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $Build 'bin\ptcgp-server.exe') -Destination (Join-Path $stage 'bin')
+Copy-Item -LiteralPath (Join-Path $Build 'bin\ptcgp-phone-relay') -Destination (Join-Path $stage 'bin')
 Copy-Item -LiteralPath (Join-Path $root 'native\THIRD_PARTY_NOTICES.txt') -Destination (Join-Path $stage 'bin')
 foreach ($file in 'server.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE.md', 'SECURITY.md') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $stage
