@@ -6,6 +6,13 @@ revision for that game version.
 
 ## Unreleased
 
+### Fixed
+
+- Local mode on Android 14 emulators such as LDPlayer 14: installing and
+  restoring the certificate no longer fails with
+  `nsenter: /proc/0/ns/mnt: No such file or directory`, and the fallback ADB
+  tunnel finds the game's UID in Android 12+ package details.
+
 ## [1.8.1.5] - 2026-11-30
 
 ### Added

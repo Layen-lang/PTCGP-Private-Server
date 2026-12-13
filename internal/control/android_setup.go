@@ -184,6 +184,24 @@ func (r *NativeRunner) androidHasNsenter(ctx context.Context, serial string) boo
 	return err == nil
 }
 
+// inMountNamespace prefixes a command so it runs in a process's mount
+// namespace. Naming the namespace file is preferred: toybox 0.8.9 on
+// LDPlayer 14 ignores -t and opens /proc/0/ns/mnt. The form is probed once per
+// device, and -t stays the fallback for any nsenter without --mount=FILE.
+func (r *NativeRunner) inMountNamespace(ctx context.Context, serial, pid string) string {
+	_, err := r.remember(serial+"|nsenter-mount-file", func() (string, error) {
+		return r.shell(ctx, serial, mountNamespaceFile(pid)+" true")
+	})
+	if err == nil {
+		return mountNamespaceFile(pid)
+	}
+	return "nsenter -t " + pid + " -m --"
+}
+
+func mountNamespaceFile(pid string) string {
+	return "nsenter --mount=/proc/" + pid + "/ns/mnt --"
+}
+
 func caStoreUnmountCommand(store androidCAStore) string {
 	// The Conscrypt APEX is itself mounted at its target even in official
 	// mode. Only remove a bind whose mountinfo root names our staging
@@ -207,7 +225,7 @@ func (r *NativeRunner) unmountAndroidCAStores(ctx context.Context, serial string
 	for _, store := range []androidCAStore{legacyAndroidCAStore, conscryptAndroidCAStore} {
 		command := caStoreUnmountCommand(store)
 		for _, pid := range pids {
-			inNamespace := "nsenter -t " + pid + " -m -- sh -c " + shellQuote(command)
+			inNamespace := r.inMountNamespace(ctx, serial, pid) + " sh -c " + shellQuote(command)
 			if _, err := r.shell(ctx, serial, inNamespace); err != nil {
 				return err
 			}
@@ -250,11 +268,11 @@ func (r *NativeRunner) installAndroidCAStore(ctx context.Context, serial, caName
 		return err
 	}
 	for _, pid := range pids {
-		mount := "nsenter -t " + pid + " -m -- mount --bind " + shellQuote(store.staging) + " " + shellQuote(store.target)
+		mount := r.inMountNamespace(ctx, serial, pid) + " mount --bind " + shellQuote(store.staging) + " " + shellQuote(store.target)
 		if _, err := r.shell(ctx, serial, mount); err != nil {
 			return err
 		}
-		verify := "nsenter -t " + pid + " -m -- test -f " + shellQuote(store.target+"/"+caName)
+		verify := r.inMountNamespace(ctx, serial, pid) + " test -f " + shellQuote(store.target+"/"+caName)
 		if _, err := r.shell(ctx, serial, verify); err != nil {
 			return fmt.Errorf("certificate is not visible to Android app processes: %w", err)
 		}
@@ -281,7 +299,7 @@ func (r *NativeRunner) androidCAInstalled(ctx context.Context, serial, caName st
 			return false
 		}
 		for _, pid := range pids {
-			verify := "nsenter -t " + pid + " -m -- test -f " + shellQuote(certificate)
+			verify := r.inMountNamespace(ctx, serial, pid) + " test -f " + shellQuote(certificate)
 			if _, err := r.shell(ctx, serial, verify); err != nil {
 				return false
 			}

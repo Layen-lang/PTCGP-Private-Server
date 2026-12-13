@@ -40,6 +40,20 @@ func tunnelRule(state tunnelState) string {
 	return ownerTunnelRule(state.UID)
 }
 
+// packageUID reads the app UID from `dumpsys package`. Android 11 and older
+// print it as userId=, newer releases as appId=.
+func packageUID(packageDetails string) (int, error) {
+	match := regexp.MustCompile(`\b(?:userId|appId)=(\d+)\b`).FindStringSubmatch(packageDetails)
+	if len(match) != 2 {
+		return 0, fmt.Errorf("Android UID not found for the fallback tunnel")
+	}
+	uid, err := strconv.Atoi(match[1])
+	if err != nil || uid < 10000 {
+		return 0, fmt.Errorf("invalid Android UID for the fallback tunnel")
+	}
+	return uid, nil
+}
+
 func (r *NativeRunner) configureTunnel(ctx context.Context, serial, port, packageDetails string) error {
 	if err := r.removeFallbackTunnel(ctx, serial); err != nil {
 		return err
@@ -51,13 +65,9 @@ func (r *NativeRunner) configureTunnel(ctx context.Context, serial, port, packag
 	}
 	// Some emulators allow su but keep adbd unprivileged. Forward a high port
 	// and redirect only this package's loopback HTTPS sockets to that port.
-	match := regexp.MustCompile(`\buserId=(\d+)\b`).FindStringSubmatch(packageDetails)
-	if len(match) != 2 {
-		return fmt.Errorf("Android UID not found for the fallback tunnel")
-	}
-	uid, err := strconv.Atoi(match[1])
-	if err != nil || uid < 10000 {
-		return fmt.Errorf("invalid Android UID for the fallback tunnel")
+	uid, err := packageUID(packageDetails)
+	if err != nil {
+		return err
 	}
 	list, err := r.adb(ctx, serial, "reverse", "--list")
 	if err != nil {

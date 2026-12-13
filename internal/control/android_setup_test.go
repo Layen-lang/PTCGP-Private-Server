@@ -66,6 +66,7 @@ func TestInstallAndroidHostsRejectsUnreadableSELinuxOverlay(t *testing.T) {
 type caStoreRunner struct {
 	apex           bool
 	missingNsenter bool
+	noMountFile    bool
 	calls          []string
 }
 
@@ -77,6 +78,9 @@ func (r *caStoreRunner) Run(_ context.Context, _ string, args ...string) ([]byte
 	}
 	if strings.Contains(call, "command -v nsenter") && r.missingNsenter {
 		return nil, fmt.Errorf("nsenter unavailable")
+	}
+	if strings.Contains(call, "nsenter --mount=") && r.noMountFile {
+		return nil, fmt.Errorf("nsenter: unrecognized option '--mount=/proc/101/ns/mnt'")
 	}
 	if strings.Contains(call, "test -d") && strings.Contains(call, conscryptAndroidCAStore.target) && !r.apex {
 		return nil, fmt.Errorf("APEX store absent")
@@ -107,7 +111,7 @@ func TestLegacyCAStoreWorksWithoutNsenter(t *testing.T) {
 		t.Fatalf("legacy bind mount missing:\n%s", calls)
 	}
 	for _, call := range commands.calls {
-		if strings.Contains(call, "nsenter -t ") {
+		if strings.Contains(call, "nsenter --mount=") {
 			t.Fatalf("legacy device attempted nsenter: %s", call)
 		}
 	}
@@ -154,14 +158,47 @@ func TestInstallConscryptCAUsesGuardedBindMount(t *testing.T) {
 		"push ca.pem /data/local/tmp/ptcgp-push-12345678.0",
 		"chcon u:object_r:system_security_cacerts_file:s0",
 		"mount --bind",
-		"nsenter -t 101 -m -- mount --bind",
-		"nsenter -t 102 -m -- test -f",
+		"nsenter --mount=/proc/101/ns/mnt -- mount --bind",
+		"nsenter --mount=/proc/102/ns/mnt -- test -f",
 		conscryptAndroidCAStore.target,
 		"test -f",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Fatalf("missing %q in calls:\n%s", want, calls)
 		}
+	}
+}
+
+func TestConscryptCAFallsBackToNsenterTarget(t *testing.T) {
+	commands := &caStoreRunner{apex: true, noMountFile: true}
+	r := &NativeRunner{
+		commands: commands,
+		cfg: configuration.Config{Runtime: configuration.Runtime{
+			CertificateAuthority: "ca.pem",
+		}},
+	}
+	r.beginActionCache()
+	defer r.endActionCache()
+	if err := r.installAndroidCAStore(context.Background(), "serial", "12345678.0", conscryptAndroidCAStore); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(commands.calls, "\n")
+	for _, want := range []string{
+		"nsenter -t 101 -m -- mount --bind",
+		"nsenter -t 102 -m -- test -f",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Fatalf("missing %q in calls:\n%s", want, calls)
+		}
+	}
+	probes := 0
+	for _, call := range commands.calls {
+		if strings.Contains(call, "nsenter --mount=") {
+			probes++
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("namespace form probed %d times, want 1:\n%s", probes, calls)
 	}
 }
 
@@ -174,7 +211,7 @@ func TestUnmountConscryptCAOnlyTargetsOurOverlay(t *testing.T) {
 	calls := strings.Join(commands.calls, "\n")
 	if !strings.Contains(calls, "ptcgp-conscrypt-cacerts /apex/com.android.conscrypt/cacerts") ||
 		!strings.Contains(calls, "/proc/self/mountinfo") ||
-		!strings.Contains(calls, "nsenter -t 101 -m -- sh -c") {
+		!strings.Contains(calls, "nsenter --mount=/proc/101/ns/mnt -- sh -c") {
 		t.Fatalf("Conscrypt unmount is not scoped to the managed overlay:\n%s", calls)
 	}
 	if strings.Contains(calls, "/proc/mounts") {
@@ -189,7 +226,7 @@ func TestCAStatusChecksAndroidAppNamespaces(t *testing.T) {
 		t.Fatal("certificate visible in root and zygote namespaces was not detected")
 	}
 	calls := strings.Join(commands.calls, "\n")
-	if !strings.Contains(calls, "nsenter -t 101 -m -- test -f") ||
+	if !strings.Contains(calls, "nsenter --mount=/proc/101/ns/mnt -- test -f") ||
 		!strings.Contains(calls, conscryptAndroidCAStore.target+"/12345678.0") {
 		t.Fatalf("status did not inspect app trust stores:\n%s", calls)
 	}
