@@ -6,6 +6,22 @@ revision for that game version.
 
 ## Unreleased
 
+### Added
+
+- Game Mods page, with settings for each emulator: giant openings (more than
+  10 packs per opening, more cards per pack), dark mode, and versus auto
+  battle (the Auto button plays versus battles with the game's own AI, from
+  the player's view only). Dark mode and versus auto battle can also stay on
+  with the official servers.
+- Pack Studio offers the pack counts and cards per pack that giant openings
+  add.
+
+### Changed
+
+- The game code now lives in `native/android`: one loader that takes the
+  Yaha library's place and loads every module (PvP engine host, versus auto
+  battle), built by `native/android/build.ps1`.
+
 ### Fixed
 
 - Local mode on Android 14 emulators such as LDPlayer 14: installing and

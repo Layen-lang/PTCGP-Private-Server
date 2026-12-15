@@ -367,8 +367,30 @@ func writeJSON(path string, v any) error {
 	return os.Rename(tmp, path)
 }
 
-// device returns the state of serial. Call with s.mu held.
+// device returns the state of serial, without the modifications the
+// catalog no longer has. Call with s.mu held.
 func (s *Store) device(serial string) deviceState {
+	d := s.storedDevice(serial)
+	d.Settings = known(d.Settings)
+	if d.Applied != nil {
+		applied := known(*d.Applied)
+		d.Applied = &applied
+	}
+	return d
+}
+
+// known drops the modifications missing from the catalog.
+func known(in Settings) Settings {
+	out := Settings{Modifications: map[string]Entry{}}
+	for id, e := range in.Modifications {
+		if _, ok := definition(id); ok {
+			out.Modifications[id] = e
+		}
+	}
+	return out
+}
+
+func (s *Store) storedDevice(serial string) deviceState {
 	if d, ok := s.state.Devices[serial]; ok {
 		return d
 	}

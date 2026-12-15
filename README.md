@@ -46,6 +46,10 @@ touching an official account.
 - Battle between your own devices in local mode: random and private
   matches, ranked matches (with the season's bots when you play alone) and
   emblem events, followed from the **Versus** page.
+- Change the game itself from the **Game Mods** page: more than 10 packs per
+  opening, a dark mode, and an Auto button for versus battles, chosen for
+  each emulator. Dark mode and versus auto can also stay on with the official
+  servers.
 
 Local profiles are stored in SQLite on your computer. They do not replace or
 modify your official account. Local PvP only pairs devices served by your

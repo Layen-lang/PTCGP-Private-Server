@@ -249,3 +249,22 @@ func TestConfiguredLimitsJoinTheDevices(t *testing.T) {
 		t.Fatalf("limits %+v", l)
 	}
 }
+
+func TestRemovedModificationsAreDropped(t *testing.T) {
+	store := Open(t.TempDir())
+	old := Settings{Modifications: map[string]Entry{
+		"darkMode": {Enabled: true},
+		"retired":  {Enabled: true},
+	}}
+	store.state.Devices = map[string]deviceState{"a": {Settings: old, Applied: &old}}
+	if _, ok := store.Settings("a").Modifications["retired"]; ok {
+		t.Fatal("removed modification still in the settings")
+	}
+	applied := store.applied("a")
+	if applied == nil || len(applied.Modifications) != 1 || !applied.Modifications["darkMode"].Enabled {
+		t.Fatalf("applied = %+v", applied)
+	}
+	if err := applied.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
