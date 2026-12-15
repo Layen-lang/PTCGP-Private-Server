@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/provision"
 )
@@ -98,6 +99,8 @@ type Handler struct {
 	statusMu       sync.RWMutex
 	last           Status
 	hasLast        bool
+	// gameModsConfig is the configuration of the game modifications.
+	gameModsConfig *configuration.Config
 }
 
 func New(backend *url.URL, runner Runner) (*Handler, error) {
@@ -249,6 +252,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case strings.HasPrefix(r.URL.Path, "/api/control/pvp"):
 		h.pvp(w, r)
+	case r.URL.Path == "/api/control/game-mods" || strings.HasPrefix(r.URL.Path, "/api/control/game-mods/"):
+		h.gameMods(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/assets/image/"):
 		backend := h.proxy
 		if devices, ok := h.runner.(interface{ Routing() (string, string) }); ok {

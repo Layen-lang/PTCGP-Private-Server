@@ -778,6 +778,10 @@ func cleanupGeneration(directory string) error {
 // data importer and the Android readers.
 const DesktopExecutable = "ptcgp-private-server.exe"
 
+// ImporterExecutable returns the desktop application, which runs the data
+// importer (and the game modification builds) in its "import" role.
+func ImporterExecutable(program string) (string, error) { return importerExecutable(program) }
+
 // importerExecutable returns the desktop application, which runs the data
 // importer in its "import" role.
 func importerExecutable(program string) (string, error) {

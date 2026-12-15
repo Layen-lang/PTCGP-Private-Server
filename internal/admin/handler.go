@@ -689,6 +689,8 @@ func (h *Handler) playerAction(w http.ResponseWriter, r *http.Request, playerID 
 type catalogResult struct {
 	ID, Name, Kind, Meta, ImageURL string
 	Rarity                         int
+	// Asset is the game asset name of a card (card browser only).
+	Asset string `json:",omitempty"`
 }
 
 type catalogPage struct {
@@ -730,7 +732,7 @@ func (h *Handler) cardBrowser(w http.ResponseWriter, r *http.Request) {
 	end := min(start+pageSize, len(matches))
 	result := catalogPage{Page: page, PageSize: pageSize, Total: len(matches), TotalPages: max(1, (len(matches)+pageSize-1)/pageSize)}
 	for _, value := range matches[start:end] {
-		result.Items = append(result.Items, catalogResult{ID: value.ID, Name: value.Name, Kind: string(value.Kind), Meta: strings.Join(value.ExpansionIDs, " · "), Rarity: value.Rarity, ImageURL: h.imageURL(value.ID, 160)})
+		result.Items = append(result.Items, catalogResult{ID: value.ID, Name: value.Name, Kind: string(value.Kind), Meta: strings.Join(value.ExpansionIDs, " · "), Rarity: value.Rarity, ImageURL: h.imageURL(value.ID, 160), Asset: h.images.Asset(value.ID)})
 	}
 	raritySet := map[int]bool{}
 	for _, value := range catalogView.Cards {
@@ -915,7 +917,7 @@ func (h *Handler) packStudio(w http.ResponseWriter, r *http.Request) {
 			filters.Expansions = append(filters.Expansions, packFilterExpansion{ID: expansion.ID, Name: expansion.Name})
 		}
 	}
-	h.writeJSON(w, http.StatusOK, map[string]any{"rule": rule, "packs": packs, "filters": filters})
+	h.writeJSON(w, http.StatusOK, map[string]any{"rule": rule, "packs": packs, "filters": filters, "limits": h.packs.Limits()})
 }
 
 func (h *Handler) packPool(w http.ResponseWriter, r *http.Request) {

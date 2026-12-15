@@ -315,7 +315,7 @@ impl Bundle {
     }
 }
 
-fn decode_texture(data: &[u8], w: usize, h: usize, format: u32) -> Result<RgbaImage> {
+pub(crate) fn decode_texture(data: &[u8], w: usize, h: usize, format: u32) -> Result<RgbaImage> {
     let mut pixels = vec![0u32; w * h];
     let decoded = match format {
         48..=59 => {

@@ -13,6 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rayon = "1"
 texture2ddecoder = "0.1.2"
 lz4_flex = "0.11"
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
 
 [profile.release]
 opt-level = 3

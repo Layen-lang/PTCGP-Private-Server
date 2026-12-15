@@ -315,8 +315,8 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 	}
 	local := filepath.Join(work, m.Library)
 	// Hash on the device: the library is only copied to Windows when it must
-	// be verified or patched there. With the PvP engine host installed, the
-	// real library is its renamed dependency.
+	// be verified or patched there. With the game code loader installed,
+	// the real library is its renamed dependency.
 	actual, hash, loaderInstalled, err := r.effectiveLibrary(ctx, serial, library, m.SourceSHA256, m.TargetSHA256)
 	if err != nil {
 		return err
@@ -371,7 +371,17 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 			}
 		}
 		if loaderInstalled {
-			if err := r.removePvpLoader(ctx, serial, library); err != nil {
+			if hash != m.TargetSHA256 {
+				// The game code loader stands in front of the official
+				// library: the official one takes its place back.
+				if err := r.writeLibrary(ctx, serial, actual, library); err != nil {
+					return err
+				}
+				if err := r.checkHash(ctx, serial, library, hash); err != nil {
+					return err
+				}
+			}
+			if _, err := r.shell(ctx, serial, "rm -f "+shellQuote(dependencyPath(library))); err != nil {
 				return err
 			}
 		}
@@ -459,9 +469,6 @@ func (r *NativeRunner) setupAndroid(ctx context.Context, serial, action string) 
 		if err := r.checkHash(ctx, serial, library, m.TargetSHA256); err != nil {
 			return err
 		}
-	}
-	if err := r.installPvpLoader(ctx, serial, library, m.TargetSHA256); err != nil {
-		return err
 	}
 	r.step("local", "Installing the local certificate")
 	if err := r.unmountAndroidCAStores(ctx, serial); err != nil {

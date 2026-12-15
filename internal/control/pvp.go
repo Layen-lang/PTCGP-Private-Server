@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/nativemods"
 )
 
 // pvpView is the Versus page's state.
@@ -26,8 +27,7 @@ func (h *Handler) pvp(w http.ResponseWriter, r *http.Request) {
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/control/pvp"), "/")
 	switch {
 	case r.Method == http.MethodGet && path == "":
-		library, _ := battle.Loader()
-		writeJSON(w, http.StatusOK, pvpView{Available: library != nil && HostServer != nil, Settings: hub.Settings(), Status: hub.Status()})
+		writeJSON(w, http.StatusOK, pvpView{Available: nativemods.Available(nativemods.PvP) && HostServer != nil, Settings: hub.Settings(), Status: hub.Status()})
 	case r.Method == http.MethodPut && path == "settings":
 		if !h.validateMutation(w, r) {
 			return

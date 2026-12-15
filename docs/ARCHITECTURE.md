@@ -132,12 +132,11 @@ all online services.
 ## Local PvP
 
 Battle rules exist only in the game's own engine, so the server does not
-compute them. In local mode the panel installs `native/pvp` (an ARM64
-library, embedded in `ptcgp-server.exe`) in place of the patched Yaha
-library, which stays next to it as `libptcgp_yaha.so` and keeps serving
-every Yaha export. Inside the game process the library drives the game's
-`LocalBattleServer` on the main thread and talks to the panel through
-`adb reverse tcp:47023`, one panel port per device.
+compute them. In local mode the panel installs the PvP game module
+(`native/android/mods/pvp`, embedded in `ptcgp-server.exe` with the other
+game code, see `native/android/README.md`). Inside the game process the
+module drives the game's `LocalBattleServer` on the main thread and talks
+to the panel through `adb reverse tcp:47023`, one panel port per device.
 
 `internal/battle` is shared by every device of the panel: it pairs players
 (random, private, ranked, emblem events), runs each battle on one player's

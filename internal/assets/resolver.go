@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -85,6 +86,21 @@ func (r *Resolver) ThumbnailURL(identifier string, width int) string {
 		width = 480
 	}
 	return value + "?w=" + strconv.Itoa(width)
+}
+
+// Asset returns the game asset name of the image matching identifier (the
+// file name without its extension, such as cPK_10_000010_00_FUSHIGIDANE_C
+// for a card), or "" when unknown.
+func (r *Resolver) Asset(identifier string) string {
+	if r == nil {
+		return ""
+	}
+	output, ok := r.canonical[strings.ToLower(strings.TrimSpace(identifier))]
+	if !ok {
+		return ""
+	}
+	name := path.Base(filepath.ToSlash(output))
+	return strings.TrimSuffix(name, path.Ext(name))
 }
 
 // URL returns the local admin URL for the best image matching identifier.

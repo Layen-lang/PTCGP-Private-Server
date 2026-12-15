@@ -1,0 +1,12 @@
+[package]
+name = "ptcgp-mod-pvp"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "ptcgp_mod_pvp"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+ptcgp-runtime.workspace = true

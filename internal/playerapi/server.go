@@ -40,10 +40,26 @@ type Server struct {
 	compatibility *compatibilityRegistry
 }
 
+// Option configures the Player API server.
+type Option func(*options)
+
+type options struct {
+	recorder *traffic.Recorder
+}
+
+// WithTraffic records the game's requests and responses.
+func WithTraffic(recorder *traffic.Recorder) Option {
+	return func(o *options) { o.recorder = recorder }
+}
+
 type playerContextKey struct{}
 
 // NewGRPCServer constructs a gRPC server forced to use the Takasho codec.
-func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catalog.Catalog, logger *slog.Logger, strictMetadata bool, profile protocol.Profile, recorders ...*traffic.Recorder) (*grpc.Server, error) {
+func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catalog.Catalog, logger *slog.Logger, strictMetadata bool, profile protocol.Profile, opts ...Option) (*grpc.Server, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	compatibility, err := newCompatibilityRegistry()
 	if err != nil {
 		return nil, fmt.Errorf("initialize Player API compatibility: %w", err)
@@ -56,10 +72,7 @@ func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catal
 		compatibility: compatibility,
 	}
 	var unaryInterceptors []grpc.UnaryServerInterceptor
-	var recorder *traffic.Recorder
-	if len(recorders) > 0 {
-		recorder = recorders[0]
-	}
+	recorder := o.recorder
 	if recorder != nil {
 		unaryInterceptors = append(unaryInterceptors, recorder.UnaryServerInterceptor(service.trafficPlayerID))
 	}
@@ -262,11 +275,12 @@ func (s *Server) logCompatibility(ctx context.Context, fullMethod string) {
 }
 
 func (s *Server) responseMetadata() metadata.MD {
+	asset, master := s.clientProfile.AndroidAssetAladdinHash, s.clientProfile.MasterMemoryAladdinHash
 	return metadata.Pairs(
 		protocol.RequestedTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10),
 		protocol.ProtocolVersionHeader, s.clientProfile.ResponseProtocolVersion,
-		protocol.MasterMemoryAladdinHeader, s.clientProfile.MasterMemoryAladdinHash,
-		protocol.AndroidAssetAladdinHeader, s.clientProfile.AndroidAssetAladdinHash,
+		protocol.MasterMemoryAladdinHeader, master,
+		protocol.AndroidAssetAladdinHeader, asset,
 	)
 }
 

@@ -43,7 +43,12 @@ func InstalledVersion(ctx context.Context, runner Runner, cfg configuration.Conf
 	return string(match[1]), nil
 }
 
-// Inspect is read-only. It checks the installed game before any server starts
+// RestoreIndex, when set, puts back a release index the game deleted after
+// switching to the index of a game modification build (relative to the
+// game's files folder). Inspect then accepts the device again.
+var RestoreIndex func(ctx context.Context, runner Runner, cfg configuration.Config, source Source, relative string) error
+
+// Inspect is read-only (except for RestoreIndex). It checks the installed game before any server starts
 // or routing changes, including when the caller uses the command line.
 func Inspect(ctx context.Context, runner Runner, cfg configuration.Config) (Source, error) {
 	var s Source
@@ -124,7 +129,7 @@ func Inspect(ctx context.Context, runner Runner, cfg configuration.Config) (Sour
 	fields := strings.Fields(hash)
 	if len(fields) > 0 && fields[0] != cfg.Patch.SourceSHA256 && fields[0] != cfg.Patch.TargetSHA256 {
 		// In local mode the PvP engine host stands in front of the patched
-		// library, which keeps the name battle.LoaderDependency next to it.
+		// library, which keeps the name nativemods.Dependency next to it.
 		if real, err := call("sha256sum " + ShellQuote(path.Join(path.Dir(s.Library), "libptcgp_yaha.so"))); err == nil {
 			fields = strings.Fields(real)
 		}
@@ -163,7 +168,11 @@ func Inspect(ctx context.Context, runner Runner, cfg configuration.Config) (Sour
 		if len(hash) < 2 {
 			return s, fmt.Errorf("invalid resource revision")
 		}
-		if _, err = call("test -r " + ShellQuote(path.Join(s.Root, "Sharin.Resources", namespace, "index", hash[:2], hash+".aladin"))); err != nil {
+		relative := path.Join("Sharin.Resources", namespace, "index", hash[:2], hash+".aladin")
+		if _, err = call("test -r " + ShellQuote(path.Join(s.Root, relative))); err != nil && RestoreIndex != nil && RestoreIndex(ctx, runner, cfg, s, relative) == nil {
+			_, err = call("test -r " + ShellQuote(path.Join(s.Root, relative)))
+		}
+		if err != nil {
 			return s, fmt.Errorf("required game data revision is missing; finish the official game download")
 		}
 	}

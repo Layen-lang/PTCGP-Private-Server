@@ -1,0 +1,139 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamemods"
+)
+
+// SetGameMods sets the configuration whose game version the game
+// modifications are built for. Configure it before serving requests, and
+// again once data preparation completes.
+func (h *Handler) SetGameMods(cfg configuration.Config) {
+	h.adminMu.Lock()
+	defer h.adminMu.Unlock()
+	h.gameModsConfig = &cfg
+}
+
+func (h *Handler) gameModsSetup() (configuration.Config, *gamemods.Store, bool) {
+	h.adminMu.RLock()
+	defer h.adminMu.RUnlock()
+	if h.gameModsConfig == nil {
+		return configuration.Config{}, nil, false
+	}
+	cfg := *h.gameModsConfig
+	return cfg, gamemods.ForConfig(cfg), true
+}
+
+// currentSerial is the device the panel shows.
+func (h *Handler) currentSerial() string {
+	if devices, ok := h.runner.(interface{ Routing() (string, string) }); ok {
+		if serial, _ := devices.Routing(); serial != "" {
+			return serial
+		}
+	}
+	status, _ := h.cachedStatus()
+	return status.Android.Serial
+}
+
+// gameMods serves the game modification endpoints:
+//
+//	GET  /api/control/game-mods          catalog, settings and status
+//	PUT  /api/control/game-mods          {"modifications": {id: {"enabled", "official", "settings"}}}
+//	POST /api/control/game-mods/apply    build and install on the current device
+//	POST /api/control/game-mods/restore  restore the original game on it
+func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	cfg, store, ok := h.gameModsSetup()
+	if !ok {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Game modifications are unavailable."})
+		return
+	}
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/control/game-mods"), "/")
+	switch {
+	case r.Method == http.MethodGet && path == "":
+		writeJSON(w, http.StatusOK, store.Status(r.Context(), cfg, h.currentSerial()))
+	case r.Method == http.MethodPut && path == "":
+		if !h.validateMutation(w, r) {
+			return
+		}
+		var settings gamemods.Settings
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&settings); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid game modification settings."})
+			return
+		}
+		if err := store.SaveSettings(h.currentSerial(), settings); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, store.Status(r.Context(), cfg, h.currentSerial()))
+	case r.Method == http.MethodPost && (path == "apply" || path == "restore"):
+		if !h.validateMutation(w, r) {
+			return
+		}
+		h.gameModsAction(w, r, cfg, store, path)
+	default:
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
+	}
+}
+
+func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg configuration.Config, store *gamemods.Store, action string) {
+	operation := "game-mods"
+	if !h.tryStartOperation(operation) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Another operation is already in progress."})
+		return
+	}
+	defer h.finishOperation()
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	step := func(message string) { h.journal.Record(operation, "info", message) }
+	serial := h.currentSerial()
+	if serial == "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Connect a device with the game first."})
+		return
+	}
+	step("Checking the game on " + serial)
+	check := cfg
+	check.Android.Serial = serial
+	source, err := android.Inspect(ctx, android.SystemRunner(), check)
+	if err != nil {
+		h.journal.Record(operation, "error", err.Error())
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	var result gamemods.Result
+	status, _ := h.cachedStatus()
+	local := status.Server.Running && status.Mode == "local"
+	if action == "apply" {
+		result, err = store.Apply(ctx, android.SystemRunner(), check, source, local, step)
+	} else {
+		err = store.Restore(ctx, android.SystemRunner(), check, source, step)
+	}
+	if err != nil {
+		h.journal.Record(operation, "error", err.Error()+" ("+elapsed(started)+")")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	// Code modifications are game code rather than game files.
+	if devices, ok := h.runner.(interface {
+		SyncGameCode(context.Context, string, bool) error
+	}); ok {
+		if err := devices.SyncGameCode(ctx, serial, local); err != nil {
+			h.journal.Record(operation, "warning", "game code: "+err.Error())
+		}
+	}
+	for _, m := range result.Modifications {
+		if m.Status != "applied" {
+			h.journal.Record(operation, "warning", m.ID+": "+m.Status+" "+m.Message)
+		}
+	}
+	h.journal.Record(operation, "success", "Game modifications "+map[string]string{"apply": "applied", "restore": "removed"}[action]+" in "+elapsed(started))
+	writeJSON(w, http.StatusOK, store.Status(ctx, cfg, serial))
+}

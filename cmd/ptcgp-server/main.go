@@ -27,6 +27,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/control"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/controlcli"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamemods"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/provision"
@@ -98,6 +99,7 @@ func runPanel(args []string) {
 	runner.SetJournal(journal)
 
 	handler.SetAdministration(nil, journal, cfg.Android.Package, cfg.Android.Activity)
+	handler.SetGameMods(cfg)
 	program := cfg.ProgramDir()
 	preparation := provision.New(cfg, *projectRoot, program)
 	handler.SetVersion(version)
@@ -112,7 +114,15 @@ func runPanel(args []string) {
 			return err
 		}
 		master := catalogs.Default()
-		administration, err := admin.New(player.New(state, master), handler, slog.Default(), admin.WithCatalogVersion(prepared.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packlab.New(state, master)), admin.WithImages(images), admin.WithDeviceTrafficHistory(handler.TrafficHistory))
+		// Pack rules may use what the applied game modifications allow.
+		packs := packlab.New(state, master)
+		mods := gamemods.ForConfig(prepared)
+		packs.SetLimits(func() packlab.Limits {
+			l := mods.ConfiguredLimits()
+			return packlab.Limits{PackCounts: l.PackCounts, MaxCards: l.MaxCards}
+		})
+		handler.SetGameMods(prepared)
+		administration, err := admin.New(player.New(state, master), handler, slog.Default(), admin.WithCatalogVersion(prepared.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packs), admin.WithImages(images), admin.WithDeviceTrafficHistory(handler.TrafficHistory))
 		if err != nil {
 			return err
 		}

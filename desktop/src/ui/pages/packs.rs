@@ -1,6 +1,6 @@
 //! Port of `PacksPage.tsx`: the booster rule wizard and its live preview.
 
-use crate::api::{Api, CardPage, CatalogResult, Pack, PackRule, PackStudio, RuleSlot};
+use crate::api::{Api, CardPage, CatalogResult, Pack, PackLimits, PackRule, PackStudio, RuleSlot};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
 use crate::ui::app::PageEvent;
@@ -53,7 +53,7 @@ pub struct PacksPage {
 
 impl EventEmitter<PageEvent> for PacksPage {}
 
-fn normalize(mut rule: PackRule, packs: &[Pack]) -> PackRule {
+fn normalize(mut rule: PackRule, packs: &[Pack], limits: &PackLimits) -> PackRule {
     let mut outputs = rule.packs.take().filter(|p| !p.is_empty()).unwrap_or_else(|| vec![Vec::new()]);
     if outputs.is_empty() { outputs.push(Vec::new()) }
     let locks = outputs.iter().any(|p| p.iter().any(|s| s.locked && !s.card_id.is_empty()));
@@ -61,13 +61,30 @@ fn normalize(mut rule: PackRule, packs: &[Pack]) -> PackRule {
     let first = packs.first();
     if rule.table_kind.is_empty() { rule.table_kind = first.and_then(|p| p.table_kinds.as_ref()?.first().cloned()).unwrap_or_else(|| "normal".into()) }
     if rule.rarity.is_empty() { rule.rarity = first.and_then(|p| p.rarities.as_ref()?.first().cloned()).unwrap_or_else(|| "R".into()) }
-    rule.return_pack_count = rule.return_pack_count.max(1).min(10);
+    rule.return_pack_count = limits.nearest(rule.return_pack_count.max(1));
     rule.packs = Some(outputs);
-    rule.illegal.card_count = if rule.illegal.card_count == 0 { 5 } else { rule.illegal.card_count.clamp(1, 11) };
+    rule.illegal.card_count = if rule.illegal.card_count == 0 { 5 } else { rule.illegal.card_count.clamp(1, limits.max_cards) };
     rule.illegal.expansion_ids.get_or_insert_with(Vec::new);
     rule.illegal.rarities.get_or_insert_with(Vec::new);
     rule.illegal.card_kinds.get_or_insert_with(Vec::new);
     rule
+}
+
+/// The hint under the pack count: the range, the counts the modified game
+/// added and those it cannot show.
+fn pack_count_hint(limits: &PackLimits, current: i64) -> String {
+    let added: Vec<String> = limits.pack_counts.iter().filter(|c| **c > 10).map(|c| c.to_string()).collect();
+    let mut hint = if added.is_empty() { t("packs.tenOpeningHint") } else { tf("packs.tenOpeningHintModified", &[("counts", &added.join(", "))]) };
+    let unavailable: Vec<String> = limits.unavailable().iter().map(|c| c.to_string()).collect();
+    if !unavailable.is_empty() {
+        hint.push(' ');
+        hint.push_str(&tf("packs.countsUnavailable", &[("counts", &unavailable.join(", "))]));
+    }
+    if !limits.allows(current) {
+        hint.push(' ');
+        hint.push_str(&tf("packs.countNotAvailable", &[("count", &current)]));
+    }
+    hint
 }
 
 fn all_values(packs: &[Pack], select: impl Fn(&Pack) -> Option<&Vec<String>>) -> Vec<String> {
@@ -108,10 +125,10 @@ impl PacksPage {
             }),
         ];
         subs.push(cx.subscribe(&return_count, |this: &mut Self, s, e: &InputEvent, cx| if matches!(e, InputEvent::Change) {
-            if let Some(v) = forms::number(&s, 1, 10, cx) { this.update_rule(|r| r.return_pack_count = v, cx) }
+            if let Some(v) = forms::number(&s, 1, 99_999, cx) { this.update_rule(|r| r.return_pack_count = v, cx) }
         }));
         subs.push(cx.subscribe(&card_count, |this: &mut Self, s, e: &InputEvent, cx| if matches!(e, InputEvent::Change) {
-            if let Some(v) = forms::number(&s, 1, 11, cx) { this.change_illegal(|i| i.card_count = v, cx) }
+            if let Some(v) = forms::number(&s, 1, 99_999, cx) { this.change_illegal(|i| i.card_count = v, cx) }
         }));
         let page = PacksPage {
             api, studio: None, rule: None, experience: None, path: None, content: None, screen: Screen::Mode, pack_query, card_query, seed, return_count, card_count,
@@ -120,7 +137,7 @@ impl PacksPage {
         };
         spawn_api(cx, &page.api, |api| api.pack_studio(), |this, result, cx| match result {
             Ok(studio) => {
-                let rule = normalize(studio.rule.clone(), &studio.packs);
+                let rule = normalize(studio.rule.clone(), &studio.packs, &studio.limits);
                 let locks = rule.packs.as_ref().map(|p| p.iter().any(|x| x.iter().any(|s| s.locked && !s.card_id.is_empty()))).unwrap_or(false);
                 this.last_pack = if rule.target_pack_id.is_empty() { studio.packs.first().map(|p| p.id.clone()).unwrap_or_default() } else { rule.target_pack_id.clone() };
                 if rule.mode == "illegal" { this.experience = Some(Experience::Illegal) } else {
@@ -138,6 +155,9 @@ impl PacksPage {
         });
         page
     }
+
+    /// What the game can show (game modifications extend it).
+    fn limits(&self) -> PackLimits { self.studio.as_ref().map(|s| s.limits.clone()).unwrap_or_default() }
 
     fn update_rule(&mut self, f: impl FnOnce(&mut PackRule), cx: &mut Context<Self>) {
         if let Some(rule) = self.rule.as_mut() { f(rule); self.saved = false; cx.notify() }
@@ -210,7 +230,8 @@ impl PacksPage {
             Experience::Standard => { self.update_rule(|r| { r.mode = "official".into(); r.target_pack_id.clear(); r.return_pack_count = 1; r.packs = Some(vec![Vec::new()]) }, cx); self.go(Screen::Strategy, cx) }
             Experience::Illegal => {
                 self.pool = None;
-                self.update_rule(|r| { r.mode = "illegal".into(); r.target_pack_id.clear(); r.return_pack_count = r.return_pack_count.clamp(1, 10); r.illegal.card_count = r.illegal.card_count.clamp(1, 11); r.packs = Some(vec![Vec::new()]); r.free_openings = true }, cx);
+                let limits = self.limits();
+                self.update_rule(|r| { r.mode = "illegal".into(); r.target_pack_id.clear(); r.return_pack_count = limits.nearest(r.return_pack_count.max(1)); r.illegal.card_count = r.illegal.card_count.clamp(1, limits.max_cards); r.packs = Some(vec![Vec::new()]); r.free_openings = true }, cx);
                 self.pending_inputs = true;
                 self.refresh_pool(cx);
                 self.go(Screen::Illegal, cx)
@@ -286,7 +307,10 @@ impl PacksPage {
         let Some(rule) = self.rule.as_ref() else { return false };
         match self.experience {
             Some(Experience::Standard) => self.path == Some(Path::Official) || (self.path == Some(Path::Forced) && self.content.is_some() && (self.content != Some(Content::Cards) || self.slots().len() == 5)),
-            Some(Experience::Illegal) => self.pool.map(|pool| pool > 0 && (1..=10).contains(&rule.return_pack_count) && (1..=11).contains(&rule.illegal.card_count) && (rule.illegal.allow_duplicates || rule.illegal.card_count <= pool)).unwrap_or(false),
+            Some(Experience::Illegal) => {
+                let limits = self.limits();
+                self.pool.map(|pool| pool > 0 && limits.allows(rule.return_pack_count) && (1..=limits.max_cards).contains(&rule.illegal.card_count) && (rule.illegal.allow_duplicates || rule.illegal.card_count <= pool)).unwrap_or(false)
+            }
             None => false,
         }
     }
@@ -298,7 +322,7 @@ impl PacksPage {
         spawn_api(cx, &self.api, move |api| api.save_pack_rule(&rule), |this, result, cx| {
             this.busy = false;
             match result {
-                Ok(rule) => { let packs = this.studio.as_ref().map(|s| s.packs.clone()).unwrap_or_default(); this.rule = Some(normalize(rule, &packs)); this.saved = true }
+                Ok(rule) => { let packs = this.studio.as_ref().map(|s| s.packs.clone()).unwrap_or_default(); let limits = this.limits(); this.rule = Some(normalize(rule, &packs, &limits)); this.saved = true }
                 Err(e) => cx.emit(PageEvent::Error(e.to_string())),
             }
         });
@@ -591,8 +615,8 @@ impl PacksPage {
         let error = self.pool == Some(0) || exceeds;
         let body = div().flex().flex_col().gap(px(20.))
             .child(div().flex().gap(px(16.))
-                .child(div().flex_1().child(kit::field(t("packs.tenOpenings"), forms::input(&self.return_count), Some(t("packs.tenOpeningHint")), p)))
-                .child(div().flex_1().child(kit::field(t("packs.cardsPerPack"), forms::input(&self.card_count), Some(t("packs.cardsPerPackHint")), p))))
+                .child(div().flex_1().child(kit::field(t("packs.tenOpenings"), forms::input(&self.return_count), Some(pack_count_hint(&studio.limits, rule.return_pack_count)), p)))
+                .child(div().flex_1().child(kit::field(t("packs.cardsPerPack"), forms::input(&self.card_count), Some(tf("packs.cardsPerPackHint", &[("max", &studio.limits.max_cards)])), p))))
             .child(switch_row("dups", illegal.allow_duplicates, t("packs.allowDuplicates"), t("packs.duplicatesHint"), p)
                 .on_click(cx.listener(|this, _, _, cx| this.change_illegal(|i| i.allow_duplicates = !i.allow_duplicates, cx))))
             .child(div().flex().flex_col().gap(px(14.)).p(px(16.)).rounded(px(12.)).border_1().border_color(p.line)
