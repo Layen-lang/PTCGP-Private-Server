@@ -4,7 +4,7 @@
 use super::device;
 use super::forms::{self, Choice, ChoiceState};
 use super::kit::{self, icon, pal, Colors, Kind};
-use super::pages::{accounts::AccountsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage, versus::VersusPage};
+use super::pages::{accounts::AccountsPage, game_mods::GameModsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage, versus::VersusPage};
 use super::tasks::spawn_api_in;
 use crate::api::{AndroidDevice, Api, Bootstrap, ControlStatus, ManagedDevice, PreparationState};
 use crate::backend::{Installation, Preferences};
@@ -23,6 +23,7 @@ pub enum Route {
     Packs,
     Traffic,
     Versus,
+    GameMods,
     Logs,
     Settings,
 }
@@ -77,6 +78,7 @@ pub struct AppView {
     traffic: Option<(String, Entity<TrafficPage>)>,
     logs: Option<Entity<LogsPage>>,
     versus: Option<Entity<VersusPage>>,
+    game_mods: Option<Entity<GameModsPage>>,
     settings: Option<Entity<SettingsPage>>,
     _tasks: Vec<Task<()>>,
     /// Displayed preparation progress, eased toward the server value.
@@ -130,6 +132,7 @@ impl AppView {
             traffic: None,
             logs: None,
             versus: None,
+            game_mods: None,
             settings: None,
             _tasks: Vec::new(),
             shown_progress: 0.0,
@@ -372,6 +375,7 @@ impl AppView {
             Route::Packs => self.packs = None,
             Route::Traffic => self.traffic = None,
             Route::Versus => {}
+            Route::GameMods => self.game_mods = None,
             Route::Logs | Route::Settings => {}
         }
         cx.notify();
@@ -589,6 +593,7 @@ impl AppView {
             Some("stop") => "app.stopping",
             Some("open") => "app.openingAccount",
             Some("forget") => "app.forgettingDevice",
+            Some("game-mods") => "app.applyingGameMods",
             _ => "app.operation",
         })
     }
@@ -638,6 +643,7 @@ impl AppView {
                 .child(item(Route::Accounts, "accounts", t("app.accounts"), 0., cx))
                 .child(item(Route::Packs, "pack-studio", t("app.packStudio"), 0., cx))
                 .child(item(Route::Versus, "versus", t("app.versus"), 0., cx))
+                .child(item(Route::GameMods, "wand-sparkles", t("app.gameMods"), 0., cx))
                 .child(item(Route::Traffic, "activity", t("app.traffic"), 0., cx))
                 .child(item(Route::Logs, "file-text", t("app.logs"), 0., cx))
                 .child(item(Route::Settings, "settings", t("app.settings"), 12., cx)))
@@ -878,6 +884,24 @@ impl AppView {
                 }
                 let page = self.versus.clone().unwrap();
                 page.update(cx, |page, _| page.set_context(profiles, devices));
+                page.into_any_element()
+            }
+            Route::GameMods => {
+                if self.game_mods.is_none() {
+                    let api = self.api.clone();
+                    let page = cx.new(|cx| GameModsPage::new(api, window, cx));
+                    // Applying changes the pack limits: the Packs page reloads them.
+                    let sub = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| {
+                        this.packs = None;
+                        this.on_page_event(event, window, cx);
+                    });
+                    self._subscriptions.push(sub);
+                    self.game_mods = Some(page);
+                }
+                let page = self.game_mods.clone().unwrap();
+                let serial = self.control.android.serial.clone().unwrap_or_default();
+                let devices = self.devices.clone();
+                page.update(cx, |page, cx| page.set_context(serial, devices, cx));
                 page.into_any_element()
             }
             Route::Logs => {

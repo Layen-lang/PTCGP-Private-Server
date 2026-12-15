@@ -1,6 +1,6 @@
-//! Minimal bionic bindings. The library is linked against generated stub
-//! libraries, so every symbol here is resolved at load time from the
-//! device's own libc, libdl and liblog.
+//! Minimal bionic bindings. The modules are linked against generated stub
+//! libraries (see ../build.ps1), so every symbol here is resolved at load
+//! time from the device's own libc, libdl and liblog.
 
 use core::ffi::{c_char, c_int, c_void};
 
@@ -22,6 +22,11 @@ pub const POLLHUP: i16 = 0x10;
 pub const EAGAIN: c_int = 11;
 pub const EINPROGRESS: c_int = 115;
 pub const MSG_NOSIGNAL: c_int = 0x4000;
+pub const PROT_READ: c_int = 1;
+pub const PROT_WRITE: c_int = 2;
+pub const PROT_EXEC: c_int = 4;
+pub const MAP_PRIVATE: c_int = 2;
+pub const MAP_ANONYMOUS: c_int = 0x20;
 pub const ANDROID_LOG_INFO: c_int = 4;
 pub const ANDROID_LOG_WARN: c_int = 5;
 pub const ANDROID_LOG_ERROR: c_int = 6;
@@ -39,6 +44,24 @@ pub struct PollFd {
     pub fd: c_int,
     pub events: i16,
     pub revents: i16,
+}
+
+#[repr(C)]
+pub struct DlInfo {
+    pub fname: *const c_char,
+    pub fbase: *mut c_void,
+    pub sname: *const c_char,
+    pub saddr: *mut c_void,
+}
+
+/// Bionic's `struct dirent` on 64-bit targets.
+#[repr(C)]
+pub struct Dirent {
+    pub ino: u64,
+    pub off: i64,
+    pub reclen: u16,
+    pub kind: u8,
+    pub name: [c_char; 256],
 }
 
 #[repr(C)]
@@ -68,7 +91,14 @@ extern "C" {
     pub fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
     pub fn clock_gettime(clock: c_int, ts: *mut TimeSpec) -> c_int;
     pub fn __errno() -> *mut c_int;
+    pub fn mmap(addr: *mut c_void, length: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+    pub fn mprotect(addr: *mut c_void, length: usize, prot: c_int) -> c_int;
     pub fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    pub fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    pub fn dlerror() -> *const c_char;
+    pub fn opendir(path: *const c_char) -> *mut c_void;
+    pub fn readdir(dir: *mut c_void) -> *const Dirent;
+    pub fn closedir(dir: *mut c_void) -> c_int;
 }
 
 pub fn errno() -> c_int {
@@ -82,26 +112,36 @@ pub fn now_ms() -> i64 {
     ts.sec * 1000 + ts.nsec / 1_000_000
 }
 
+static mut LOG_TAG: *const u8 = b"Ptcgp\0".as_ptr();
+
+/// Sets the tag of the module's lines in the Android log; `tag` ends with a
+/// NUL byte. Called once, when the module loads.
+pub fn set_log_tag(tag: &'static [u8]) {
+    if tag.last() == Some(&0) {
+        unsafe { *core::ptr::addr_of_mut!(LOG_TAG) = tag.as_ptr() };
+    }
+}
+
 pub fn log(priority: c_int, text: &str) {
     let mut buffer = alloc::vec::Vec::with_capacity(text.len() + 1);
     buffer.extend_from_slice(text.as_bytes());
     buffer.push(0);
-    unsafe { __android_log_write(priority, b"PtcgpPvp\0".as_ptr() as *const c_char, buffer.as_ptr() as *const c_char) };
+    unsafe { __android_log_write(priority, *core::ptr::addr_of!(LOG_TAG) as *const c_char, buffer.as_ptr() as *const c_char) };
 }
 
 #[macro_export]
 macro_rules! info {
-    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_INFO, &alloc::format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_INFO, &$crate::alloc::format!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! warn {
-    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_WARN, &alloc::format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_WARN, &$crate::alloc::format!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! error {
-    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_ERROR, &alloc::format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::sys::log($crate::sys::ANDROID_LOG_ERROR, &$crate::alloc::format!($($arg)*)) };
 }
 
 pub struct Malloc;

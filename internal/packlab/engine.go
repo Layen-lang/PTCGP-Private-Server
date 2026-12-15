@@ -19,11 +19,50 @@ import (
 
 var ErrInvalidRule = errors.New("invalid pack rule")
 
-const (
-	shineDustPerReturnedPack  = 20
-	maxIllegalReturnedPacks   = 10
-	maxIllegalCardsPerBooster = 11
-)
+const shineDustPerReturnedPack = 20
+
+// Limits are what the game can show when opening packs: the pack counts one
+// opening can return and the largest number of cards per pack. Game
+// modifications extend them; the official game opens 1 to 10 packs of up to
+// 11 cards.
+type Limits struct {
+	PackCounts []int `json:"packCounts"`
+	MaxCards   int   `json:"maxCards"`
+}
+
+// OfficialLimits are those of the unmodified game.
+func OfficialLimits() Limits {
+	return Limits{PackCounts: []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, MaxCards: 11}
+}
+
+func (l Limits) allows(count int) bool {
+	for _, c := range l.PackCounts {
+		if c == count {
+			return true
+		}
+	}
+	return false
+}
+
+// returned is the number of packs an opening returns for the configured
+// count: the largest count the game can show that does not exceed it.
+func (l Limits) returned(configured int) int {
+	best := 1
+	for _, c := range l.PackCounts {
+		if c <= configured && c > best {
+			best = c
+		}
+	}
+	return best
+}
+
+func (l Limits) largest() int {
+	best := 1
+	for _, c := range l.PackCounts {
+		best = max(best, c)
+	}
+	return best
+}
 
 type OpenInput struct {
 	PlayerID, TransactionID, ProductID string
@@ -50,6 +89,21 @@ type Engine struct {
 	state              *store.Store
 	catalog            *catalog.Catalog
 	rarityCodesByLabel map[string]map[int]struct{}
+	limits             func() Limits
+}
+
+// SetLimits sets what the game can show (game modifications); configure it
+// before serving requests.
+func (e *Engine) SetLimits(limits func() Limits) { e.limits = limits }
+
+// Limits returns what the game can show when opening packs.
+func (e *Engine) Limits() Limits {
+	if e.limits != nil {
+		if l := e.limits(); len(l.PackCounts) > 0 && l.MaxCards > 0 {
+			return l
+		}
+	}
+	return OfficialLimits()
 }
 
 func New(state *store.Store, master *catalog.Catalog) *Engine {
@@ -238,14 +292,18 @@ func (e *Engine) validateRule(rule store.PackRule) error {
 		if rule.ReturnPackCount <= 0 {
 			return invalid("returned pack count must be positive")
 		}
-		if rule.ReturnPackCount > maxIllegalReturnedPacks {
-			return invalid("returned pack count must not exceed %d", maxIllegalReturnedPacks)
+		limits := e.Limits()
+		if rule.ReturnPackCount > limits.largest() {
+			return invalid("returned pack count must not exceed %d", limits.largest())
+		}
+		if !limits.allows(rule.ReturnPackCount) {
+			return invalid("the game cannot open %d packs at once", rule.ReturnPackCount)
 		}
 		if rule.Illegal.CardCount <= 0 {
 			return invalid("cards per pack must be positive")
 		}
-		if rule.Illegal.CardCount > maxIllegalCardsPerBooster {
-			return invalid("cards per pack must not exceed %d", maxIllegalCardsPerBooster)
+		if rule.Illegal.CardCount > limits.MaxCards {
+			return invalid("cards per pack must not exceed %d", limits.MaxCards)
 		}
 		poolSize := e.IllegalPoolSize(rule.Illegal)
 		if poolSize == 0 {
@@ -288,11 +346,14 @@ func (e *Engine) draw(pack catalog.Pack, rule store.PackRule, requested int, see
 	if rule.Mode == "illegal" {
 		// The game has two opening actions. A x1 action must always return one
 		// booster; the configured replacement count only applies to x10.
+		// A device whose game lacks the configured count or cards gets the
+		// nearest it can show.
+		limits := e.Limits()
 		count = 1
 		if requested == 10 {
-			count = max(1, min(rule.ReturnPackCount, maxIllegalReturnedPacks))
+			count = limits.returned(rule.ReturnPackCount)
 		}
-		rule.Illegal.CardCount = max(1, min(rule.Illegal.CardCount, maxIllegalCardsPerBooster))
+		rule.Illegal.CardCount = max(1, min(rule.Illegal.CardCount, limits.MaxCards))
 		illegalPool = e.illegalCardPool(rule.Illegal)
 		if len(illegalPool) == 0 {
 			return nil, invalid("no cards match the illegal filters")

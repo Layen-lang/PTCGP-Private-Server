@@ -439,3 +439,42 @@ func TestIllegalOpeningDrawsRaritiesMissingFromOpenedPack(t *testing.T) {
 		t.Fatal("expected an error when the pool is exhausted without duplicates")
 	}
 }
+
+func TestGameModificationLimits(t *testing.T) {
+	ctx := context.Background()
+	master, err := catalog.Open(testfixture.MasterData(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	pack, _ := firstDrawableProduct(t, master)
+	modified := New(state, master)
+	// 25 shadows 2: the game would also play the 20..29 tracks.
+	modified.SetLimits(func() Limits { return Limits{PackCounts: []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 15, 25}, MaxCards: 20} })
+	if err := modified.SaveRule(ctx, store.PackRule{Mode: "illegal", ReturnPackCount: 2, Illegal: store.IllegalPackRule{CardCount: 5, AllowDuplicates: true}}); err == nil {
+		t.Fatal("a count the game cannot show was accepted")
+	}
+	if err := modified.SaveRule(ctx, store.PackRule{Mode: "illegal", ReturnPackCount: 25, Illegal: store.IllegalPackRule{CardCount: 20, AllowDuplicates: true}}); err != nil {
+		t.Fatal(err)
+	}
+	opening, err := modified.Preview(ctx, PreviewInput{PackID: pack.ID, RequestedCount: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opening.Packs) != 25 || len(opening.Packs[0].Cards) != 20 {
+		t.Fatalf("modified game: %d packs of %d cards, want 25 of 20", len(opening.Packs), len(opening.Packs[0].Cards))
+	}
+	// A device without the modification opens what the official game shows.
+	official := New(state, master)
+	opening, err = official.Preview(ctx, PreviewInput{PackID: pack.ID, RequestedCount: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opening.Packs) != 10 || len(opening.Packs[0].Cards) != 11 {
+		t.Fatalf("official game: %d packs of %d cards, want 10 of 11", len(opening.Packs), len(opening.Packs[0].Cards))
+	}
+}

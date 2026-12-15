@@ -336,6 +336,8 @@ pub struct CatalogResult {
     pub rarity: i64,
     #[serde(rename = "ImageURL")]
     pub image_url: String,
+    /// Game asset name (card browser), such as cPK_10_000010_00_FUSHIGIDANE_C.
+    pub asset: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -432,6 +434,89 @@ pub struct PackStudio {
     #[serde(deserialize_with = "null_default")]
     pub packs: Vec<Pack>,
     pub filters: PackFilters,
+    pub limits: PackLimits,
+}
+
+/// What the game can show when opening packs (extended by game
+/// modifications).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PackLimits {
+    #[serde(deserialize_with = "null_default")]
+    pub pack_counts: Vec<i64>,
+    pub max_cards: i64,
+}
+
+impl Default for PackLimits {
+    fn default() -> Self { PackLimits { pack_counts: (1..=10).collect(), max_cards: 11 } }
+}
+
+impl PackLimits {
+    pub fn allows(&self, count: i64) -> bool { self.pack_counts.contains(&count) }
+    /// The largest count the game can show that does not exceed `count`.
+    pub fn nearest(&self, count: i64) -> i64 { self.pack_counts.iter().copied().filter(|c| *c <= count).max().unwrap_or(1) }
+    /// Counts the official game has that are unavailable (shadowed by a
+    /// larger modified count).
+    pub fn unavailable(&self) -> Vec<i64> { (2..=10).filter(|c| !self.allows(*c)).collect() }
+}
+
+/// One modification in the game modification settings.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModEntry {
+    pub enabled: bool,
+    pub settings: Value,
+    /// Also on in official mode.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub official: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModSettings {
+    #[serde(deserialize_with = "null_default")]
+    pub modifications: std::collections::BTreeMap<String, GameModEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModDefinition {
+    pub id: String,
+    pub defaults: Value,
+    /// May be kept in official mode.
+    pub official: bool,
+}
+
+/// The outcome of one modification in the applied build.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModReport {
+    pub id: String,
+    /// applied, incompatible, failed or unknown.
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModInstallation {
+    pub build: String,
+    pub limits: PackLimits,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModStatus {
+    /// The emulator the state is for.
+    pub serial: String,
+    pub settings: GameModSettings,
+    #[serde(deserialize_with = "null_default")]
+    pub catalog: Vec<GameModDefinition>,
+    pub applied: bool,
+    pub pending: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub modifications: Vec<GameModReport>,
+    pub device: Option<GameModInstallation>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -577,6 +662,20 @@ impl Api {
     }
     pub fn player_pvp(&self, id: &str) -> Result<PlayerPvp> { self.admin("GET", &format!("/api/players/{id}/pvp"), None) }
     pub fn update_player_pvp(&self, id: &str, input: Value) -> Result<PlayerPvp> { self.admin("PUT", &format!("/api/players/{id}/pvp"), Some(input)) }
+    pub fn game_mods(&self) -> Result<GameModStatus> { self.json("GET", "/api/control/game-mods", None, Csrf::None) }
+    pub fn save_game_mods(&self, settings: &GameModSettings) -> Result<GameModStatus> {
+        self.json("PUT", "/api/control/game-mods", Some(serde_json::to_value(settings)?), Csrf::Control)
+    }
+    /// Builds (the first time for a game version, up to the server's
+    /// 15-minute limit) and installs the modifications on the device.
+    pub fn apply_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/apply", Some(serde_json::json!({})), Csrf::Control) }
+    pub fn restore_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/restore", Some(serde_json::json!({})), Csrf::Control) }
+
+    /// The same client for requests that outlast the usual timeout.
+    fn slow(&self) -> Api {
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(800)).timeout(Duration::from_secs(16 * 60)).build();
+        Api { base: self.base.clone(), agent, tokens: self.tokens.clone() }
+    }
     pub fn devices(&self) -> Result<Vec<AndroidDevice>> { self.json("GET", "/api/control/devices", None, Csrf::None) }
     pub fn prepare(&self, serial: &str) -> Result<Value> { self.json("POST", "/api/control/prepare", Some(serde_json::json!({ "serial": serial })), Csrf::Control) }
     pub fn select_device(&self, serial: &str) -> Result<ControlStatus> { self.json("POST", "/api/control/device", Some(serde_json::json!({ "serial": serial })), Csrf::Control) }

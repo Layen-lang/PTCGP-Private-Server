@@ -1,0 +1,14 @@
+[package]
+name = "ptcgp-loader"
+version.workspace = true
+edition.workspace = true
+
+# Stands in place of the game's Yaha library, which it keeps as its
+# dependency (libptcgp_yaha.so), and loads the game modules next to it.
+[lib]
+name = "ptcgp_loader"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+ptcgp-runtime.workspace = true

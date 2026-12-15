@@ -361,7 +361,7 @@ type staleLoaderRunner struct {
 	stale bool
 }
 
-func (s *staleLoaderRunner) PvpLoaderStale(context.Context) bool { return s.stale }
+func (s *staleLoaderRunner) GameCodeStale(context.Context) bool { return s.stale }
 
 // A device still running an older PvP engine host gets local mode again so
 // the game loads the panel's current library.

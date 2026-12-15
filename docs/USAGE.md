@@ -140,6 +140,28 @@ Review the summary before selecting **Activate this rule**. A fixed seed is
 useful for reproducing the same random draw. Remove or replace experimental
 rules when you want normal behavior again.
 
+## Game Mods
+
+Game Mods change the game installed on the emulator selected at the top of
+the window. Each emulator keeps its own choices.
+
+| Mod | What it does |
+| --- | --- |
+| **Giant openings** | Opens more than 10 packs at once (the game's limit) and sets the cards per pack. Pack Studio then offers these counts. |
+| **Dark mode** | Dark interface colors. |
+| **Versus auto battle** | The Auto button also works in versus battles: the game's own AI plays from what you see, never from the opponent's hidden cards. |
+
+Turn a mod on with its switch: it is active in local mode. Tick **Also
+online** to keep it on with the official servers (dark mode and versus auto
+battle only). Changes wait in a bar under the list; **Apply** installs them on
+the emulator, and they take effect the next time the game starts. Switching
+between Local and Official then installs the right mods by itself.
+**Restore the original game** turns every mod off on that emulator.
+
+Asset mods (giant openings, dark mode) are built on the PC from the game's own
+files the first time, then reused. After an official game data update the
+game downloads its files again; apply the mods again once it is done.
+
 ## Traffic
 
 The Traffic page follows the selected device's sanitized HTTP and gRPC

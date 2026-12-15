@@ -72,6 +72,16 @@ api! {
     il2cpp_gchandle_free: fn(GcHandle);
     il2cpp_runtime_invoke: fn(Ptr, Ptr, *mut Ptr, *mut Ptr) -> Ptr;
     il2cpp_type_get_object: fn(Ptr) -> Ptr;
+    il2cpp_class_get_method_from_name: fn(Ptr, *const c_char, i32) -> Ptr;
+    il2cpp_class_get_namespace: fn(Ptr) -> *const c_char;
+    il2cpp_class_get_parent: fn(Ptr) -> Ptr;
+    il2cpp_class_get_fields: fn(Ptr, *mut Ptr) -> Ptr;
+    il2cpp_class_value_size: fn(Ptr, *mut u32) -> i32;
+    il2cpp_field_get_name: fn(Ptr) -> *const c_char;
+    il2cpp_field_get_type: fn(Ptr) -> Ptr;
+    il2cpp_field_get_flags: fn(Ptr) -> i32;
+    il2cpp_method_get_return_type: fn(Ptr) -> Ptr;
+    il2cpp_object_get_virtual_method: fn(Ptr, Ptr) -> Ptr;
 }
 
 static mut API: Option<Api> = None;
@@ -143,6 +153,36 @@ pub fn image(name: &str) -> Option<Ptr> {
     }
 }
 
+/// Finds a class by full name in any loaded assembly (see [`class`]).
+pub fn class_any(full_name: &str) -> Option<Ptr> {
+    unsafe {
+        let mut count = 0usize;
+        let assemblies = (api().il2cpp_domain_get_assemblies)(domain(), &mut count);
+        if assemblies.is_null() {
+            return None;
+        }
+        for index in 0..count {
+            let image = (api().il2cpp_assembly_get_image)(*assemblies.add(index));
+            let name = to_string((api().il2cpp_image_get_name)(image));
+            if let Some(klass) = class(&name, full_name) {
+                return Some(klass);
+            }
+        }
+        None
+    }
+}
+
+/// Completes a class's runtime setup (its method table among others), as
+/// its first use by the game would. `il2cpp_runtime_class_init` only runs
+/// static constructors; a method lookup by name sets the class up first.
+/// The class must have no static constructor of consequence: none runs
+/// here.
+pub fn setup_class(klass: Ptr) {
+    unsafe {
+        (api().il2cpp_class_get_method_from_name)(klass, b"<ptcgp setup>\0".as_ptr() as *const c_char, -1);
+    }
+}
+
 /// Finds a class by assembly and full name. Nested types use '/' as in
 /// "Namespace.Outer/Inner".
 pub fn class(assembly: &str, full_name: &str) -> Option<Ptr> {
@@ -193,7 +233,7 @@ pub fn object_class(object: Ptr) -> Ptr {
     unsafe { (api().il2cpp_object_get_class)(object) }
 }
 
-fn type_name(kind: Ptr) -> String {
+pub fn type_name(kind: Ptr) -> String {
     unsafe {
         let raw = (api().il2cpp_type_get_name)(kind);
         let name = to_string(raw);
@@ -233,6 +273,136 @@ pub fn method_with_count(klass: Ptr, name: &str, count: usize, params: &[&str]) 
     }
 }
 
+/// Finds a method by name and parameter count in a class or its parents.
+pub fn method_in_hierarchy(klass: Ptr, name: &str, count: i32) -> Option<Method> {
+    let name = cstr(name);
+    let info = unsafe { (api().il2cpp_class_get_method_from_name)(klass, name.as_ptr() as *const c_char, count) };
+    if info.is_null() {
+        None
+    } else {
+        Some(Method { info })
+    }
+}
+
+/// Finds a method whose name ends with `suffix` (explicit interface
+/// implementations are named after their interface), in a class or its
+/// parents.
+pub fn method_ending(klass: Ptr, suffix: &str, count: usize) -> Option<Method> {
+    let mut current = klass;
+    while !current.is_null() {
+        unsafe {
+            let mut iter: Ptr = null_mut();
+            loop {
+                let info = (api().il2cpp_class_get_methods)(current, &mut iter);
+                if info.is_null() {
+                    break;
+                }
+                if to_string((api().il2cpp_method_get_name)(info)).ends_with(suffix)
+                    && (api().il2cpp_method_get_param_count)(info) as usize == count
+                {
+                    return Some(Method { info });
+                }
+            }
+            current = (api().il2cpp_class_get_parent)(current);
+        }
+    }
+    None
+}
+
+/// The concrete implementation of a virtual or interface method for an object.
+pub fn virtual_method(object: Ptr, method: Method) -> Option<Method> {
+    let info = unsafe { (api().il2cpp_object_get_virtual_method)(object, method.info) };
+    if info.is_null() {
+        None
+    } else {
+        Some(Method { info })
+    }
+}
+
+/// The class of a method's return type.
+pub fn return_class(method: Method) -> Ptr {
+    unsafe { (api().il2cpp_class_from_type)((api().il2cpp_method_get_return_type)(method.info)) }
+}
+
+/// The class of a method parameter's type.
+pub fn param_class(method: Method, index: u32) -> Ptr {
+    unsafe { (api().il2cpp_class_from_type)((api().il2cpp_method_get_param)(method.info, index)) }
+}
+
+/// The full type name of a method parameter.
+pub fn param_type_name(method: Method, index: u32) -> String {
+    unsafe { type_name((api().il2cpp_method_get_param)(method.info, index)) }
+}
+
+/// The size of a value type's data (without object header).
+pub fn value_size(klass: Ptr) -> usize {
+    let mut align = 0u32;
+    unsafe { (api().il2cpp_class_value_size)(klass, &mut align) as usize }
+}
+
+/// The offset of the first instance field (here or in a parent) whose type
+/// name ends with `suffix`.
+pub fn field_of_type(klass: Ptr, suffix: &str) -> Option<usize> {
+    const STATIC: i32 = 0x10;
+    let mut current = klass;
+    while !current.is_null() {
+        unsafe {
+            let mut iter: Ptr = null_mut();
+            loop {
+                let field = (api().il2cpp_class_get_fields)(current, &mut iter);
+                if field.is_null() {
+                    break;
+                }
+                if (api().il2cpp_field_get_flags)(field) & STATIC != 0 {
+                    continue;
+                }
+                if type_name((api().il2cpp_field_get_type)(field)).ends_with(suffix) {
+                    return Some((api().il2cpp_field_get_offset)(field));
+                }
+            }
+            current = (api().il2cpp_class_get_parent)(current);
+        }
+    }
+    None
+}
+
+/// The namespace-qualified name of a class.
+pub fn class_full_name(klass: Ptr) -> String {
+    let namespace = unsafe { to_string((api().il2cpp_class_get_namespace)(klass)) };
+    let name = class_name(klass);
+    if namespace.is_empty() {
+        name
+    } else {
+        alloc::format!("{}.{}", namespace, name)
+    }
+}
+
+/// Reads a managed string (UTF-16 after a 32-bit length).
+pub fn read_string(string: Ptr) -> String {
+    if string.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let length = *((string as usize + 0x10) as *const i32);
+        let chars = core::slice::from_raw_parts((string as usize + 0x14) as *const u16, length.max(0) as usize);
+        char::decode_utf16(chars.iter().copied()).map(|c| c.unwrap_or('\u{fffd}')).collect()
+    }
+}
+
+/// The value of an enum constant (a literal static field).
+pub fn enum_value(klass: Ptr, name: &str) -> Option<i32> {
+    let name = cstr(name);
+    unsafe {
+        let field = (api().il2cpp_class_get_field_from_name)(klass, name.as_ptr() as *const c_char);
+        if field.is_null() {
+            return None;
+        }
+        let mut value: i64 = 0;
+        (api().il2cpp_field_static_get_value)(field, &mut value as *mut i64 as Ptr);
+        Some(value as i32)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Method {
     pub info: Ptr,
@@ -266,6 +436,19 @@ pub fn field_offset(klass: Ptr, name: &str) -> Option<usize> {
             Some((api().il2cpp_field_get_offset)(field))
         }
     }
+}
+
+/// A static field's description, or null when the class has none so named.
+pub fn static_field_info(klass: Ptr, name: &str) -> Ptr {
+    let name = cstr(name);
+    unsafe { (api().il2cpp_class_get_field_from_name)(klass, name.as_ptr() as *const c_char) }
+}
+
+/// The value of a static reference field from `static_field_info`.
+pub fn static_value(field: Ptr) -> Ptr {
+    let mut value: Ptr = null_mut();
+    unsafe { (api().il2cpp_field_static_get_value)(field, &mut value as *mut Ptr as Ptr) };
+    value
 }
 
 pub fn static_field(klass: Ptr, name: &str) -> Option<Ptr> {
@@ -347,8 +530,57 @@ pub fn invoke(method: Method, this: Ptr, args: &mut [Ptr]) -> Result<Ptr, String
         if exception.is_null() {
             Ok(result)
         } else {
-            Err(alloc::format!("{} in {}", class_name(object_class(exception)), to_string((api().il2cpp_method_get_name)(method.info))))
+            let mut text = alloc::format!("{} in {}", class_name(object_class(exception)), to_string((api().il2cpp_method_get_name)(method.info)));
+            if let Some(details) = describe_exception(exception) {
+                text.push_str(": ");
+                text.push_str(&details);
+            }
+            Err(text)
         }
+    }
+}
+
+/// The message and stack of a managed exception, when the runtime can
+/// format them (optional exports: their absence changes nothing else).
+fn describe_exception(exception: Ptr) -> Option<String> {
+    type Format = unsafe extern "C" fn(Ptr, *mut c_char, i32);
+    unsafe {
+        let handle = sys::dlopen(b"libil2cpp.so\0".as_ptr() as *const c_char, sys::RTLD_NOW | sys::RTLD_NOLOAD);
+        if handle.is_null() {
+            return None;
+        }
+        let mut out = String::new();
+        for name in [&b"il2cpp_format_exception\0"[..], &b"il2cpp_format_stack_trace\0"[..]] {
+            let symbol = sys::dlsym(handle, name.as_ptr() as *const c_char);
+            if symbol.is_null() {
+                continue;
+            }
+            let format = core::mem::transmute::<Ptr, Format>(symbol);
+            let mut buffer = [0u8; 1024];
+            format(exception, buffer.as_mut_ptr() as *mut c_char, buffer.len() as i32);
+            let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+            let part = core::str::from_utf8(&buffer[..end]).unwrap_or("").trim();
+            if !part.is_empty() {
+                if !out.is_empty() {
+                    out.push_str(" | ");
+                }
+                out.push_str(&part.replace('\n', " | "));
+            }
+        }
+        // The managed stack trace, when the runtime keeps one.
+        let info = (api().il2cpp_class_get_method_from_name)(object_class(exception), b"get_StackTrace\0".as_ptr() as *const c_char, 0);
+        if !info.is_null() {
+            let mut inner: Ptr = null_mut();
+            let trace = (api().il2cpp_runtime_invoke)(info, exception, null_mut(), &mut inner);
+            if inner.is_null() && !trace.is_null() {
+                let trace = read_string(trace);
+                if !trace.trim().is_empty() {
+                    out.push_str(" | stack: ");
+                    out.push_str(&trace.trim().replace('\n', " | "));
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 

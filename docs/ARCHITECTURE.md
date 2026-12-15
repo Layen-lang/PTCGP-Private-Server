@@ -109,6 +109,7 @@ allowing a short grace period while a game starts.
 | `data/ptcgp.db` | Persistent | Shared profiles, inventory, progression, pack rules, and device account reservations |
 | `data/device.json` | Persistent | Automatically remembered device selection |
 | `data/runtime/emulators.json` | Persistent | Managed device serials and independent server addresses |
+| `data/game-mods/` | Persistent | Game Mods settings per device, cached builds, and the original game files they replace |
 | `data/runtime/` | Runtime | Launcher journal and logs, plus the first device's PIDs, mode, traffic, patch state, and recovery marker |
 | `data/runtime/emulators/<id>/` | Runtime | Additional devices' separate PIDs, logs, traffic, patch state, and recovery markers |
 | `certs/` | Per installation | Local certificate authority, certificate, and key |
@@ -132,19 +133,38 @@ all online services.
 ## Local PvP
 
 Battle rules exist only in the game's own engine, so the server does not
-compute them. In local mode the panel installs `native/pvp` (an ARM64
-library, embedded in `ptcgp-server.exe`) in place of the patched Yaha
-library, which stays next to it as `libptcgp_yaha.so` and keeps serving
-every Yaha export. Inside the game process the library drives the game's
-`LocalBattleServer` on the main thread and talks to the panel through
-`adb reverse tcp:47023`, one panel port per device.
+compute them. In local mode the panel installs the PvP game module
+(`native/android/mods/pvp`, embedded in `ptcgp-server.exe` with the other
+game code, see `native/android/README.md`). Inside the game process the
+module drives the game's `LocalBattleServer` on the main thread and talks
+to the panel through `adb reverse tcp:47023`, one panel port per device.
 
 `internal/battle` is shared by every device of the panel: it pairs players
 (random, private, ranked, emblem events), runs each battle on one player's
 device, and serves the `lettuce.battle_server.Battle/Connect` stream next
 to the Player API. Ranked matches fall back to the season's bots, which the
-client plays itself. Official needs no extra step: rollback restores the
-original library and removes the engine port.
+client plays itself. In Official, rollback removes the engine port and
+restores the original library, unless a code mod is kept online.
+
+## Game modifications
+
+Game Mods come in two kinds, listed in one catalog (`internal/gamemods`):
+
+- **Asset mods** (giant openings, dark mode) change game data. The desktop
+  app's `import gamemods` role (`native/importer/src/gamemods/`) rewrites the
+  game's Unity bundles and MasterMemory on the PC, and the server pushes them
+  to the device and patches the asset indexes in place, so the game never
+  sees a new revision to download. The original files are kept on the PC and
+  pushed back when a mod leaves.
+- **Code mods** (versus auto battle, and the PvP engine host in local mode)
+  run inside the game. `native/android` builds a loader and one library per
+  module; `internal/control/game_code.go` installs the loader in place of
+  the game's Yaha library, keeps the real one as its dependency, and puts the
+  modules beside it. The loader also reports the game's integrity checks as
+  clear, except the emulator one.
+
+Settings are saved per device. Each mod is off, local, or local and online;
+switching modes installs the matching set on that device.
 
 Every release pins one game version, build hash, protocol fingerprint, and
 native-library patch. Exact checks are a safety boundary: unknown clients fail
