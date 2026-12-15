@@ -16,6 +16,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/binarypatch"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamemods"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/localtls"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/provision"
 )
@@ -190,7 +191,7 @@ func (r *NativeRunner) fullStatus(ctx context.Context, serial string) (Status, e
 				case manifest.TargetSHA256:
 					a.Native = "patche local"
 					if loader {
-						a.Native = "patche local + PvP"
+						a.Native = "patche local + modules"
 					}
 				default:
 					a.Native = "inconnu (" + hash + ")"
@@ -325,6 +326,9 @@ func (r *NativeRunner) recoverPendingRollback(ctx context.Context, serial string
 		return r.rollbackRetryError
 	}
 	r.step("rollback", "Resuming deferred restoration after stopping without an emulator")
+	if err := gamemods.ForConfig(r.cfg).LeaveLocal(ctx, r.commands, r.cfg, serial, func(message string) { r.step("rollback", message) }); err != nil {
+		r.step("rollback", "Original game files not restored: "+err.Error())
+	}
 	if err := r.setupAndroid(ctx, serial, "rollback"); err != nil {
 		if ctx.Err() == nil {
 			r.rollbackRetrySerial = serial
@@ -444,10 +448,24 @@ func (r *NativeRunner) Action(ctx context.Context, action Action) (Status, error
 			return Status{}, err
 		}
 	} else {
+		// The official servers must not get the modified game.
+		if err := gamemods.ForConfig(r.cfg).LeaveLocal(ctx, r.commands, r.cfg, serial, func(message string) { r.step(string(action), message) }); err != nil {
+			r.step(string(action), "Original game files not restored: "+err.Error())
+			if action == ActionOnline {
+				return Status{}, fmt.Errorf("restore the original game files: %w", err)
+			}
+		}
 		err = r.setupAndroid(ctx, serial, "rollback")
 		// Stop must shut down the server even when Android restoration fails.
 		if err != nil && action == ActionOnline {
 			return Status{}, err
+		}
+		if err == nil {
+			// Code modifications stay in official mode: the point of
+			// the versus auto-battle is to play with friends.
+			if syncErr := r.SyncGameCode(ctx, serial, false); syncErr != nil {
+				r.step(string(action), "Game code not installed: "+syncErr.Error())
+			}
 		}
 		err = errors.Join(err, r.stopProcess("server", r.server))
 		if err != nil {
@@ -481,7 +499,8 @@ func (r *NativeRunner) Action(ctx context.Context, action Action) (Status, error
 func (r *NativeRunner) enableLocal(ctx context.Context, serial string) error {
 	check := r.cfg
 	check.Android.Serial = serial
-	if _, err := android.Inspect(ctx, r.commands, check); err != nil {
+	source, err := android.Inspect(ctx, r.commands, check)
+	if err != nil {
 		return err
 	}
 	prepared, err := provision.Resolve(check, r.cfg.ProgramDir())
@@ -489,6 +508,11 @@ func (r *NativeRunner) enableLocal(ctx context.Context, serial string) error {
 		return err
 	}
 	r.cfg = prepared
+	// The game modifications applied on the panel reach this device before
+	// its game connects; a failure leaves the original game.
+	if err := gamemods.ForConfig(prepared).EnsureLocal(ctx, r.commands, prepared, source, func(message string) { r.step("local", message) }); err != nil {
+		r.step("local", "Game modifications not installed: "+err.Error())
+	}
 	r.step("local", "Checking certificates and starting the server")
 	if err := r.ensureCertificates(); err != nil {
 		return err
@@ -504,6 +528,11 @@ func (r *NativeRunner) enableLocal(ctx context.Context, serial string) error {
 		androidErr = r.restoreTunnel(ctx, serial)
 	} else {
 		androidErr = r.setupAndroid(ctx, serial, "apply")
+	}
+	if androidErr == nil {
+		if syncErr := r.SyncGameCode(ctx, serial, true); syncErr != nil {
+			r.step("local", "Game code not installed: "+syncErr.Error())
+		}
 	}
 	err = errors.Join(androidErr, <-server)
 	if err != nil && started {
@@ -538,11 +567,8 @@ func (r *NativeRunner) localStillApplied(ctx context.Context, serial string) boo
 	if err != nil {
 		return false
 	}
+	// The game code is brought up to date after this check either way.
 	if _, hash, _, err := r.effectiveLibrary(ctx, serial, library, manifest.SourceSHA256, manifest.TargetSHA256); err != nil || hash != manifest.TargetSHA256 {
-		return false
-	}
-	// A missing or older PvP engine host needs the full local setup.
-	if !r.loaderCurrent(ctx, serial, library) {
 		return false
 	}
 	name, err := localtls.AndroidSystemName(r.cfg.Runtime.CertificateAuthority)

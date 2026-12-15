@@ -203,3 +203,14 @@ unsafe fn transform_avx2(key: &[u8; 32], nonce: [u8; 12], data: &[u8]) -> Vec<u8
     }
     output
 }
+
+/// The Default asset key from its `DefaultMasterData` file.
+pub fn default_key(key_hash: u64, file: &[u8]) -> anyhow::Result<[u8; 32]> {
+    transform(&GLOBAL_KEY, nonce(key_hash, 0), file)
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid default key file"))
+}
+/// Encrypts (or decrypts) a blob; `master` selects the MasterMemory key.
+pub fn cipher_blob(key: Option<&[u8; 32]>, content: u64, data: &[u8]) -> Vec<u8> {
+    decrypt_blob(data, key.unwrap_or(&MASTER_KEY), content)
+}

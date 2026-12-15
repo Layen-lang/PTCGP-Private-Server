@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-// Engine link frames, mirrored in native/pvp/src/wire.rs. Every frame is a
+// Engine link frames, mirrored in native/android/mods/pvp/src/wire.rs. Every frame is a
 // little-endian u32 length (kind byte + payload), the kind, then the
 // payload. Byte strings and text are u32-length prefixed; lists are a u32
 // count followed by byte strings.

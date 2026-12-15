@@ -1,0 +1,12 @@
+[package]
+name = "ptcgp-mod-auto"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "ptcgp_mod_auto"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+ptcgp-runtime.workspace = true

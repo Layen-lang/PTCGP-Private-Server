@@ -1,0 +1,9 @@
+[package]
+name = "ptcgp-runtime"
+version.workspace = true
+edition.workspace = true
+
+# Shared by the loader and every game module: bionic and IL2CPP bindings,
+# the game's main loop, code patches, protobuf wire codec.
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,22 @@
+# Android ARM64 code the game loads (see README.md). Built without the NDK
+# by build.ps1, which places the libraries where the server embeds them.
+[workspace]
+resolver = "2"
+members = ["runtime", "loader", "mods/pvp", "mods/auto"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+ptcgp-runtime = { path = "runtime" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

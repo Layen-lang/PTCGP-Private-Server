@@ -194,12 +194,10 @@ impl Api {
     }
 
     /// The battle master data, taken from the game's own DataProvider.
-    fn data_context(&mut self) -> Result<Ptr, String> {
+    fn data_context(&mut self, locator: Ptr) -> Result<Ptr, String> {
         if !self.data_context.is_null() {
             return Ok(self.data_context);
         }
-        let helper = class("Lettuce.Infrastructure.Core", "Lettuce.Infrastructure.Core.RuntimeHelper")?;
-        let locator = need!(il2cpp::static_field(helper, "_locator"), "service locator");
         if locator.is_null() {
             return Err(String::from("the game's service locator is not ready"));
         }
@@ -277,14 +275,74 @@ pub struct Host {
     api_error: Option<String>,
     battles: Vec<Battle>,
     layouts: Vec<ResponseLayout>,
+    locator: LocatorWatch,
+}
+
+/// The game's service locator, as `RuntimeHelper._locator` holds it. The
+/// game only writes that field: when the game restarts its services, the old
+/// ones clearing it can land after the new ones set it, which leaves it empty
+/// for the rest of the session. The last locator the game set is kept.
+struct LocatorWatch {
+    field: Ptr,
+    seen: Ptr,
+    kept: Ptr,
+    pin: il2cpp::GcHandle,
+}
+
+impl LocatorWatch {
+    fn new() -> LocatorWatch {
+        let field = il2cpp::class("Lettuce.Infrastructure.Core", "Lettuce.Infrastructure.Core.RuntimeHelper")
+            .map_or(null_mut(), |helper| il2cpp::static_field_info(helper, "_locator"));
+        let mut watch = LocatorWatch { field, seen: null_mut(), kept: null_mut(), pin: 0 };
+        watch.poll();
+        if watch.kept.is_null() {
+            info!("the game's service locator is empty at start");
+        }
+        watch
+    }
+
+    /// Called every frame, on the game's main thread.
+    fn poll(&mut self) {
+        if self.field.is_null() {
+            return;
+        }
+        let value = il2cpp::static_value(self.field);
+        if value == self.seen {
+            return;
+        }
+        self.seen = value;
+        if value.is_null() {
+            info!("the game cleared its service locator{}", if self.kept.is_null() { "" } else { "; keeping the last one" });
+            return;
+        }
+        info!("the game set its service locator");
+        if self.pin != 0 {
+            il2cpp::unpin(self.pin);
+        }
+        self.pin = il2cpp::pin(value);
+        self.kept = value;
+    }
+
+    fn current(&mut self) -> Ptr {
+        self.poll();
+        if self.seen.is_null() { self.kept } else { self.seen }
+    }
 }
 
 impl Host {
     pub fn new() -> Option<Host> {
-        Some(Host { connection: Connection::new(), api: None, api_error: None, battles: Vec::new(), layouts: Vec::new() })
+        Some(Host {
+            connection: Connection::new(),
+            api: None,
+            api_error: None,
+            battles: Vec::new(),
+            layouts: Vec::new(),
+            locator: LocatorWatch::new(),
+        })
     }
 
     pub fn tick(&mut self) {
+        self.locator.poll();
         let mut events = Vec::new();
         let frames = self.connection.poll(&mut events);
         for event in events {
@@ -383,8 +441,9 @@ impl Host {
         if self.battles.iter().any(|battle| battle.id == id) {
             return Err(String::from("battle already exists"));
         }
+        let locator = self.locator.current();
         let api = self.api()?;
-        let data = api.data_context()?;
+        let data = api.data_context(locator)?;
         let mut pins = Vec::new();
         unsafe {
             let builder = il2cpp::new_object(api.game_builder);

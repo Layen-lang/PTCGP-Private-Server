@@ -21,9 +21,10 @@ Install the Rust cross-compilation targets:
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-linux-android
 ```
 
-`native/pvp/build.ps1` builds the PvP engine library into
-`internal/battle/loader/`, where the server embeds it. A server built without
-it runs local mode normally but reports local PvP as unavailable.
+`native/android/build.ps1` builds the game code (the loader and every game
+module, see `native/android/README.md`) into `internal/nativemods/lib/`,
+where the server embeds it. A server built without it runs local mode
+normally but reports local PvP and code modifications as unavailable.
 
 Go and Cargo dependencies are downloaded by their build commands.
 

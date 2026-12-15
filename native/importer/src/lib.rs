@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 mod card_mesh;
 mod crypto;
 mod fast_pipeline;
+mod gamemods;
 mod live_source;
 mod masterdata;
 mod unity_fast;
@@ -49,6 +50,13 @@ pub fn run() -> Result<()> { run_with(std::env::args().collect()) }
 /// Runs the importer; `a[0]` is the program name, then
 /// `<images|master> PLAN CONFIG OUTPUT READER WORKERS`.
 pub fn run_with(a: Vec<String>) -> Result<()> {
+    if a.get(1).map(String::as_str) == Some("gamemods") {
+        if let Some(reader) = a.get(5).filter(|_| a.get(2).map(String::as_str) == Some("build")) {
+            std::env::set_var("PTCGP_READER", reader);
+        }
+        let args: Vec<String> = a[2..].iter().take(3).cloned().collect();
+        return gamemods::run(&args);
+    }
     ensure!(
         a.len() == 7,
         "usage: ptcgp-importer <images|master> PLAN CONFIG OUTPUT READER WORKERS"

@@ -63,4 +63,4 @@ Desktop.ini
 /ptcgp-private-server.exe
 
 # Built by native/pvp/build.ps1 and embedded by internal/battle
-/internal/battle/loader/*.so
+/internal/nativemods/lib/*.so

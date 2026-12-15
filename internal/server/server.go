@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/contracts"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamemods"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/playerapi"
@@ -64,6 +66,13 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	defer state.Close()
 	players := player.NewForEmulator(state, catalogInfo, config.ADBSerial)
 	packs := packlab.New(state, catalogInfo)
+	// Game modifications installed on this device: its game opens what the
+	// modified files allow.
+	mods := gamemods.Open(filepath.Join(filepath.Dir(config.DatabasePath), "game-mods"))
+	packs.SetLimits(func() packlab.Limits {
+		l := mods.DeviceLimits(config.ADBSerial)
+		return packlab.Limits{PackCounts: l.PackCounts, MaxCards: l.MaxCards}
+	})
 	trafficRecorder, err := traffic.Open(config.TrafficLogPath)
 	if err != nil {
 		return err
@@ -73,7 +82,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	if imageErr != nil {
 		logger.Warn("datamined images unavailable; administration will use text fallbacks", "error", imageErr)
 	}
-	grpcServer, err := playerapi.NewGRPCServer(players, packs, catalogInfo, logger, config.StrictMetadata, config.Client, trafficRecorder)
+	grpcServer, err := playerapi.NewGRPCServer(players, packs, catalogInfo, logger, config.StrictMetadata, config.Client, playerapi.WithTraffic(trafficRecorder))
 	if err != nil {
 		return err
 	}

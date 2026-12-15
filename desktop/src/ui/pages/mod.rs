@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod game_mods;
 pub mod logs;
 pub mod packs;
 pub mod settings;

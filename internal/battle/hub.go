@@ -1,7 +1,7 @@
 // Package battle runs local PvP: matchmaking shared by every device served
 // by this process, the lettuce.battle_server Battle/Connect stream, and the
 // link to the engine hosts that run the game's own battle engine on the
-// devices (see native/pvp).
+// devices (see native/android/mods/pvp).
 package battle
 
 import (

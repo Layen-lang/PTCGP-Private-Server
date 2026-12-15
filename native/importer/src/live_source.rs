@@ -811,3 +811,47 @@ fn adb_process() -> Command {
     }
     cmd
 }
+
+/// Original game files read from the device for the game modifications.
+pub(crate) struct Device {
+    reader: RemoteFiles,
+}
+impl Device {
+    /// Pushes the native reader (`PTCGP_READER`), which also reads blobs
+    /// shipped in the installed APKs.
+    pub(crate) fn open() -> Result<Self> {
+        let reader = std::env::var("PTCGP_READER").context("native reader missing")?;
+        let path = format!("/data/local/tmp/ptcgp-gamemods-{}.bin", std::process::id());
+        let remote = RemoteFiles { paths: vec![path.clone()] };
+        push(Path::new(&reader), &path)?;
+        adb(&format!("chmod 700 {}", quote(&path)))?;
+        Ok(Self { reader: remote })
+    }
+    /// A file of the game's files folder (`path` relative to it).
+    pub(crate) fn file(&self, path: &str) -> Result<Vec<u8>> {
+        let full = format!("{}/{path}", remote());
+        let out = adb(&format!("[ -f {0} ] && cat {0}", quote(&full)))?;
+        ensure!(!out.is_empty(), "{path} is missing on the device");
+        Ok(out)
+    }
+    /// A blob of `namespace` (`Default` or `aladin`) from the game's files
+    /// folder or the installed APKs.
+    pub(crate) fn blob(&self, namespace: &str, hash: &str, size: usize) -> Result<Vec<u8>> {
+        let command = format!(
+            "{} read {} {} {} {size} {}",
+            quote(&self.reader.paths[0]),
+            quote(&remote()),
+            quote(namespace),
+            quote(hash),
+            apks().iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ")
+        );
+        let data = adb(&command)?;
+        // `exec-out` mixes the reader's error text into its output.
+        ensure!(
+            data.len() == size,
+            "blob {hash}: {}",
+            if data.len() < 512 { String::from_utf8_lossy(&data).trim().to_owned() } else { format!("{} bytes read, {size} expected", data.len()) }
+        );
+        Ok(data)
+    }
+}
