@@ -161,7 +161,7 @@ func testNativeRunner(t *testing.T, commands *androidStateRunner) *NativeRunner 
 	t.Setenv("ProgramData", t.TempDir())
 	root := t.TempDir()
 	cfg := configuration.Config{
-		Path:    filepath.Join(root, "server.json"),
+		Path:    filepath.Join(root, configuration.LocalName),
 		Runtime: configuration.Runtime{RuntimeDirectory: filepath.Join(root, "runtime")},
 		Android: configuration.Android{Package: "game"},
 		Patch: binarypatch.Manifest{

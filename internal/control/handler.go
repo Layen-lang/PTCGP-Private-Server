@@ -29,12 +29,14 @@ const maxBodyBytes = 1 << 16
 
 type Status struct {
 	Preparation *provision.State `json:"preparation,omitempty"`
-	CSRFToken   string           `json:"csrfToken,omitempty"`
-	Busy        bool             `json:"busy"`
-	Operation   string           `json:"operation,omitempty"`
-	Mode        string           `json:"mode"`
-	Server      ServerStatus     `json:"server"`
-	Android     AndroidStatus    `json:"android"`
+	// GameUpdate compares the game on the device with the prepared data.
+	GameUpdate *GameUpdate   `json:"gameUpdate,omitempty"`
+	CSRFToken  string        `json:"csrfToken,omitempty"`
+	Busy       bool          `json:"busy"`
+	Operation  string        `json:"operation,omitempty"`
+	Mode       string        `json:"mode"`
+	Server     ServerStatus  `json:"server"`
+	Android    AndroidStatus `json:"android"`
 	// Step is the latest progress message of the running operation.
 	Step    string          `json:"step,omitempty"`
 	Managed []ManagedDevice `json:"managed,omitempty"`
@@ -101,6 +103,7 @@ type Handler struct {
 	hasLast        bool
 	// gameModsConfig is the configuration of the game modifications.
 	gameModsConfig *configuration.Config
+	updates        gameUpdates
 }
 
 func New(backend *url.URL, runner Runner) (*Handler, error) {
@@ -311,6 +314,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		s := h.preparation.Status()
 		status.Preparation = &s
 	}
+	status.GameUpdate = h.gameUpdate()
 	status.CSRFToken = h.csrf
 	writeJSON(w, http.StatusOK, status)
 }
@@ -319,6 +323,12 @@ func (h *Handler) action(w http.ResponseWriter, _ *http.Request, rawAction strin
 	if rawAction == "local" && h.preparation != nil && !h.preparation.Status().Ready {
 		writeJSON(w, 409, map[string]string{"error": "Complete data preparation before enabling local mode"})
 		return
+	}
+	if rawAction == "local" {
+		if err := h.pendingGameUpdate(); err != nil {
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "gameUpdate": h.gameUpdate()})
+			return
+		}
 	}
 	action, ok := parseAction(rawAction)
 	if !ok {
@@ -397,6 +407,7 @@ func (h *Handler) writeBusyStatus(w http.ResponseWriter, operation string) {
 		s := h.preparation.Status()
 		status.Preparation = &s
 	}
+	status.GameUpdate = h.gameUpdate()
 	status.CSRFToken = h.csrf
 	status.Busy = true
 	status.Operation = operation

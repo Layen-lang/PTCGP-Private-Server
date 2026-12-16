@@ -83,6 +83,9 @@ pub struct AppView {
     _tasks: Vec<Task<()>>,
     /// Displayed preparation progress, eased toward the server value.
     shown_progress: f32,
+    /// The game update the user postponed ("Later"); it is asked again for
+    /// another revision.
+    postponed_update: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,6 +139,7 @@ impl AppView {
             settings: None,
             _tasks: Vec::new(),
             shown_progress: 0.0,
+            postponed_update: None,
             _subscriptions: vec![sub, appearance],
         };
         view.apply_theme(cx);
@@ -386,6 +390,8 @@ impl AppView {
 
     fn change_mode(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if self.action_lock || self.launching || self.control.busy { return }
+        // Local mode needs the game data of the game's revision: ask again.
+        if action == "local" && self.reopen_game_update(None) { cx.notify(); return }
         self.action_lock = true;
         self.step = None;
         self.pending = Some(action.into());
@@ -411,7 +417,7 @@ impl AppView {
                 }
                 Err((message, status)) => {
                     if let Some(status) = status { this.control = status }
-                    this.error = message;
+                    if !this.reopen_game_update(Some(&message)) { this.error = message }
                 }
             }
             if let Some(bootstrap) = bootstrap { this.set_data(Some(bootstrap), window, cx) }
@@ -542,7 +548,7 @@ impl AppView {
 
     fn on_page_event(&mut self, event: &PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            PageEvent::Error(message) => self.error = message.clone(),
+            PageEvent::Error(message) => if !self.reopen_game_update(Some(message)) { self.error = message.clone() },
             PageEvent::Refresh => self.refresh(window, cx),
             PageEvent::Launching(true) => {
                 self.launching = true;
@@ -1007,9 +1013,53 @@ impl Render for AppView {
         };
         // No system title bar: the sidebar reaches the top edge, the control bar
         // moves the window and carries the window buttons.
+        let update = self.render_game_update(&p, window, cx);
         div().flex().size_full().bg(p.paper).text_color(p.ink).font_family("Segoe UI").text_size(px(p.ui_size)).font_weight(FontWeight::MEDIUM)
             .child(self.render_sidebar(&p, cx))
             .child(div().flex_1().min_w_0().h_full().child(body))
+            .when_some(update, |d, dialog| d.child(dialog))
+    }
+}
+
+impl AppView {
+    /// Shows the postponed game update again when Local mode is requested (or
+    /// was refused for it); false when no update waits.
+    fn reopen_game_update(&mut self, refusal: Option<&str>) -> bool {
+        let waiting = self.control.game_update.as_ref().map(|u| u.available && u.kind != "first").unwrap_or(false);
+        let refused = refusal.map(|m| m.to_lowercase().contains("game update detected")).unwrap_or(false);
+        if !waiting && !refused { return false }
+        self.postponed_update = None;
+        true
+    }
+
+    /// Asks to update the game data when the game on the device changed
+    /// since it was prepared (a first preparation starts on its own).
+    fn render_game_update(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let update = self.control.game_update.clone()?;
+        let preparation = self.control.preparation.clone().unwrap_or_default();
+        if !update.available || update.kind == "first" || preparation.busy || self.control.busy || self.restarting { return None }
+        if self.postponed_update.as_deref() == Some(update.key().as_str()) { return None }
+        let failed = preparation.phase == "blocked";
+        let body = match update.kind.as_str() {
+            "game" => tf("gameUpdate.newGame", &[("version", &update.detected.app_version)]),
+            _ => t("gameUpdate.newContent"),
+        };
+        let working = self.pending.as_deref() == Some("prepare");
+        let mut confirm = kit::button("game-update-confirm", Kind::Primary, t(if working { "gameUpdate.starting" } else if failed { "gameUpdate.retry" } else { "gameUpdate.update" }), Some("download"), working, p);
+        if !working { confirm = confirm.on_click(cx.listener(|this, _, window, cx| this.start_preparation(window, cx))) }
+        let key = update.key();
+        let later = key.clone();
+        let dialog = div().w(px(460.)).rounded(px(12.)).bg(p.panel).p(px(24.)).shadow_2xl().flex().flex_col().items_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().mb(px(16.)).size(px(48.)).rounded_full().bg(p.brand_soft).flex().items_center().justify_center().child(icon("refresh-cw", 22., p.brand)))
+            .child(div().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).text_center().child(t("gameUpdate.title")))
+            .child(div().mt(px(8.)).text_size(px(14.)).text_color(p.muted).text_center().line_height(px(24.)).child(body))
+            .child(div().mt(px(4.)).text_size(px(13.)).text_color(p.muted).text_center().line_height(px(22.)).child(t("gameUpdate.details")))
+            .when_some(preparation.error.filter(|_| failed), |d, error| d.child(div().mt(px(12.)).w_full().rounded(px(8.)).bg(p.danger_soft).p(px(10.)).text_size(px(12.)).text_color(p.danger).child(error)))
+            .child(div().mt(px(24.)).flex().justify_end().gap(px(8.))
+                .child(kit::button("game-update-later", Kind::Quiet, t("gameUpdate.later"), None, false, p).on_click(cx.listener(move |this, _, _, cx| { this.postponed_update = Some(later.clone()); cx.notify() })))
+                .child(confirm));
+        Some(super::pages::accounts::modal(dialog, p, window, cx.listener(move |this, _, _, cx| { this.postponed_update = Some(key.clone()); cx.notify() })))
     }
 }
 

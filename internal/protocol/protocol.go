@@ -24,6 +24,15 @@ type Profile struct {
 	BaaSHost                string `json:"baasHost"`
 }
 
+// The game protocol (Takasho) compiled into this server: the generated
+// messages of internal/proto follow SDKVersion, and responses announce
+// ResponseProtocolVersion like the official server. They change together
+// with the generated code.
+const (
+	SDKVersion              = "v9.2.0"
+	ResponseProtocolVersion = "v8.2.9"
+)
+
 const (
 	// Response metadata keys used by the Takasho client bootstrap.
 	MasterMemoryAladdinHeader = "x-takasho-response-master-memory-aladdin-hash"

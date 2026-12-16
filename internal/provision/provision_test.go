@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamerev"
 )
 
 func TestDeltaPlanPreservesFullWidthSourceKeys(t *testing.T) {
@@ -61,20 +62,13 @@ func TestImageIdentityIgnoresBlobFieldOrderAndAcceptsOldReceipts(t *testing.T) {
 
 func TestGenerationIsBoundToProfileAndValidatedFiles(t *testing.T) {
 	root := t.TempDir()
-	cfg := configuration.Config{Path: filepath.Join(root, "server.json")}
-	cfg.Client.AppVersion = "1.0.0"
-	if e := os.MkdirAll(filepath.Join(root, "profiles"), 0700); e != nil {
-		t.Fatal(e)
+	cfg := configuration.Config{Path: filepath.Join(root, configuration.LocalName)}
+	cfg.Game = gamerev.Revision{AppVersion: "1.0.0", VersionCode: 1, Asset: "0123456789abcdef", Master: "fedcba9876543210"}
+	if _, e := Resolve(configuration.Config{Path: cfg.Path}, root); e == nil {
+		t.Fatal("resolved without a game profile")
 	}
-	for _, name := range []string{"images-1.0.0.json", "image-index-1.0.0.json"} {
-		if e := os.WriteFile(filepath.Join(root, "profiles", name), []byte(`{}`), 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
-	key, _, _, e := profileKey(cfg, root)
-	if e != nil {
-		t.Fatal(e)
-	}
+	key := generationKey(cfg.Game)
+	var e error
 	directory := filepath.Join(generationRoot(cfg), key)
 	if e = os.MkdirAll(directory, 0700); e != nil {
 		t.Fatal(e)
@@ -98,7 +92,7 @@ func TestGenerationIsBoundToProfileAndValidatedFiles(t *testing.T) {
 		t.Fatalf("validated generation did not restore without Android: %+v %v", manager.Status(), restoreErr)
 	}
 	changed := cfg
-	changed.Client.MasterMemoryAladdinHash = "new-revision"
+	changed.Game.Master = "1111111111111111"
 	if _, e = Resolve(changed, root); e == nil {
 		t.Fatal("mixed data revisions")
 	}
@@ -201,7 +195,7 @@ func TestPruneOldGenerationsKeepsActiveAndPending(t *testing.T) {
 
 func TestFirstLaunchWithoutDataLeavesPreparationAvailable(t *testing.T) {
 	root := t.TempDir()
-	cfg := configuration.Config{Path: filepath.Join(root, "server.json")}
+	cfg := configuration.Config{Path: filepath.Join(root, configuration.LocalName)}
 	cfg.Client.AppVersion = "1.0.0"
 	m := New(cfg, root, root)
 	if !m.Status().Busy {

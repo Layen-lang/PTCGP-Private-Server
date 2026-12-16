@@ -54,7 +54,6 @@ shared; game credentials and sessions are scoped to an emulator.
 | `internal/provision` | Local import, validation, and generation selection |
 | `desktop/src/updater.rs` | Program updates through Velopack and GitHub releases |
 | `native/importer` and `native/reader` | Game data extraction on Windows and Android |
-| `profiles` | Published extraction plans and image index |
 | `internal/admin` | Administration API handlers |
 | `internal/playerapi` | gRPC Player API compatibility handlers |
 | `internal/restapi` | HTTP compatibility handlers |
@@ -113,7 +112,6 @@ allowing a short grace period while a game starts.
 | `data/runtime/` | Runtime | Launcher journal and logs, plus the first device's PIDs, mode, traffic, patch state, and recovery marker |
 | `data/runtime/emulators/<id>/` | Runtime | Additional devices' separate PIDs, logs, traffic, patch state, and recovery markers |
 | `certs/` | Per installation | Local certificate authority, certificate, and key |
-| `profiles/` | Per release | Validated extraction and compatibility metadata |
 | `data/generations/` | Per imported game profile | Validated local master data and indexed images |
 | `data/backups/` | Per installation | Accounts database copied before a new program version first starts |
 | `packages/` | Per installation | Update packages downloaded by Velopack |

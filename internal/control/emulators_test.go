@@ -72,7 +72,7 @@ func multiRunnerFixture(t *testing.T) (*MultiRunner, []store.Player) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { state.Close() })
-	cfg := configuration.Config{Path: filepath.Join(root, "server.json"), Runtime: configuration.Runtime{RuntimeDirectory: filepath.Join(root, "runtime"), Address: "127.0.0.1:14443", AdminAddress: "127.0.0.1:18081"}}
+	cfg := configuration.Config{Path: filepath.Join(root, configuration.LocalName), Runtime: configuration.Runtime{RuntimeDirectory: filepath.Join(root, "runtime"), Address: "127.0.0.1:14443", AdminAddress: "127.0.0.1:18081"}}
 	m, err := NewMultiRunner(cfg, root, state)
 	if err != nil {
 		t.Fatal(err)

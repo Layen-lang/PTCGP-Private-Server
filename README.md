@@ -6,7 +6,8 @@ edit their collections, and control pack openings from a native Windows app.
 > [!IMPORTANT]
 > This is an unofficial, local-only interoperability project for advanced
 > users. It currently supports Pokémon TCG Pocket **1.8.1** on Windows with a
-> rooted Android emulator or rooted physical Android phone. It is not affiliated
+> rooted Android emulator or rooted physical Android phone. Game data updates
+> are followed automatically. It is not affiliated
 > with Nintendo, The Pokémon Company, Creatures Inc., or DeNA.
 
 [![Latest release](https://img.shields.io/github/v/release/Layen-lang/PTCGP-Private-Server?display_name=tag)](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest)
@@ -136,7 +137,7 @@ the safest daily workflow.
 | [Installation](docs/INSTALLATION.md) | Releases, source setup, and emulator checks |
 | [Using the server](docs/USAGE.md) | Modes, profiles, packs, traffic, and backups |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Startup, ADB, root, ports, and recovery |
-| [Configuration](docs/CONFIGURATION.md) | `server.json`, environment variables, and CLI |
+| [Configuration](docs/CONFIGURATION.md) | Local settings, environment variables, and CLI |
 | [Architecture](docs/ARCHITECTURE.md) | Components, ports, data flow, and boundaries |
 | [Game data](docs/GAME-DATA.md) | Runtime data layout and compatibility |
 | [Preparation and updates](docs/LOCAL-DATA-UPDATES.md) | First launch, recovery, and signed updates |
@@ -153,7 +154,6 @@ The project stays on your machine by default:
 | --- | --- |
 | `data/` | Profiles, SQLite database, logs, and runtime state |
 | `certs/` | Locally generated certificate authority and private key |
-| `profiles/` | Validated extraction and compatibility metadata |
 | `data/generations/` | Locally imported game images and master data |
 
 `data/` and `certs/` are ignored by Git. Treat them as private and never attach

@@ -563,5 +563,13 @@
  "accounts.pvp": "Progression Versus",
  "accounts.pvpSummary": "{rank} · {points} points",
  "accounts.pvpNoSeason": "Aucune saison classée",
- "accounts.pvpEmpty": "Aucune saison classée ni événement insigne pour l'instant."
+ "accounts.pvpEmpty": "Aucune saison classée ni événement insigne pour l'instant.",
+ "gameUpdate.title": "Mise à jour du jeu détectée",
+ "gameUpdate.newContent": "Le jeu a téléchargé de nouvelles données (cartes, boosters, événements).",
+ "gameUpdate.newGame": "La version {version} du jeu est installée.",
+ "gameUpdate.details": "Mettez à jour les données du serveur pour les utiliser en mode Local. Les comptes et les images déjà créées sont conservés.",
+ "gameUpdate.update": "Mettre à jour",
+ "gameUpdate.retry": "Réessayer",
+ "gameUpdate.starting": "Démarrage…",
+ "gameUpdate.later": "Plus tard"
 }

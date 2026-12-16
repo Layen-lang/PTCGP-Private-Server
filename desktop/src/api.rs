@@ -136,6 +136,38 @@ pub struct PreparationState {
     pub total: i64,
     pub serial: Option<String>,
     pub error: Option<String>,
+    /// The previous data stays in use while an update is prepared.
+    pub usable: bool,
+}
+
+/// A game revision: the installed build and the data it downloaded.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameRevision {
+    pub app_version: String,
+    pub version_code: i64,
+    pub asset: String,
+    pub master: String,
+}
+
+/// The game on the device compared with the prepared data.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameUpdate {
+    pub available: bool,
+    /// "content" (new data for the same build), "game" (a new build) or
+    /// "first" (nothing prepared yet).
+    pub kind: String,
+    pub prepared: GameRevision,
+    pub detected: GameRevision,
+    pub error: Option<String>,
+}
+
+impl GameUpdate {
+    /// Identifies the detected revision, to remember a postponed update.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}:{}", self.detected.app_version, self.detected.version_code, self.detected.asset, self.detected.master)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -218,6 +250,7 @@ pub struct AndroidStatus {
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlStatus {
     pub preparation: Option<PreparationState>,
+    pub game_update: Option<GameUpdate>,
     pub csrf_token: String,
     pub busy: bool,
     pub operation: Option<String>,

@@ -6,7 +6,7 @@ If the server is already installed, continue with the [user guide](USAGE.md).
 ## Choose how to install
 
 For most people, use the published Windows release. It contains the launcher,
-server, web interface, extraction profiles, and precompiled Rust tools. Game
+server, web interface, extraction rules, and precompiled Rust tools. Game
 data is prepared locally on first launch. Building from source is for
 contributors and developers.
 
@@ -195,9 +195,7 @@ portable folder) is laid out as follows:
 PTCGPPrivateServer/
 ├── current/          program files, replaced as a whole by every update
 │   ├── ptcgp-private-server.exe
-│   ├── bin/ptcgp-server.exe
-│   ├── profiles/
-│   └── server.json
+│   └── bin/ptcgp-server.exe
 ├── data/             accounts, imported game data, logs (created on first use)
 ├── certs/            local certificate authority (created on first use)
 ├── server.local.json optional local settings
@@ -282,9 +280,10 @@ six hours, and downloads a new version in the background. Use
 **Update and restart** (or **Mettre à jour et redémarrer** in French) at the
 bottom of the sidebar to install it. The program folder is replaced as a whole
 and the app restarts; accounts, imported data, certificates and local settings
-are outside that folder and stay in place. Preparation imports changed game
-data when needed. Update the game itself through its official source. Local
-mode refuses an unsupported game build.
+are outside that folder and stay in place. Update the game itself through its official source, in Official mode. When
+the game has downloaded new data or a new build is installed, the app asks to
+update the server data (**Update**); only what changed is imported. Local mode
+waits for that update, and refuses a game build that uses another protocol.
 
 See [Preparation and updates](LOCAL-DATA-UPDATES.md#program-updates) for
 details and for moving from a 1.8.1.0 or older ZIP installation.

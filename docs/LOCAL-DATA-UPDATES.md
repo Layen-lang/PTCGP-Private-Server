@@ -82,8 +82,7 @@ without a change to the updater.
 
 User data is outside `current` and is never touched: `data/` (accounts,
 imported game data, logs), `certs/` and the optional `server.local.json`.
-The new version's `server.json` replaces the old one, so new settings and
-compatibility metadata always come from the release; local changes belong in
+Built-in settings come with the release; local changes belong in
 [`server.local.json`](CONFIGURATION.md#local-settings).
 
 The first time a new version starts, the backend copies the accounts database
@@ -120,8 +119,8 @@ go test ./...
 cargo test --locked --manifest-path native/importer/Cargo.toml
 ```
 
-The release workflow packages the Go executables, Rust importer, both readers,
-and `profiles/`. It excludes `game-data/`; those files are now ignored locally.
+The release workflow packages the Go executables, the Rust importer and both
+readers. It excludes `game-data/`; those files are now ignored locally.
 Tests use synthetic master-data fixtures and do not require the game assets.
 
 `desktop/package.ps1` stages the program folder and runs `vpk pack`. The
@@ -151,20 +150,47 @@ then be tested from a script. Velopack logs every step in
 
 Releases are not code-signed; Windows SmartScreen may warn on the installer.
 
-Each supported game revision needs a validated extraction plan and image index
-in `profiles/`, plus matching release metadata in `server.json`. Plans contain
-asset addresses/hashes and conversion instructions, not image pixels or table
-contents. Preserve 64-bit JSON integers exactly when generating them. Updating
-only these files can avoid rebuilding executables; a converter change must also
-bump its cache identity in `internal/provision`.
+## Game updates
+
+The server follows the game by itself; a game update needs no new release.
+
+The game records the asset revision it downloaded last in an encrypted
+preference file (`AssetDownloadUserPrefs`). The master-data revision is not
+recorded: the game uses the one the server announces and keeps its index, so
+the server takes the newest complete master index on the device.
+`internal/gamerev` reads both, decrypting the file with the game's key.
+
+The panel compares that revision with the prepared data every 30 seconds while
+the device is idle. When the game downloaded new data, or a new game build is
+installed, the application asks to update; Local mode stays unavailable until
+then. The update:
+
+1. reads the revision and, for a new game build, the client identity from the
+   installed APKs: `global-metadata.dat` is decrypted with the key found in
+   `libil2cpp.so`, and its string literals give the protocol and build
+   versions and the hosts;
+2. derives the TLS patch from the game's TLS library (`gamerev.DerivePatch`);
+3. builds the image plan from the asset index with address rules
+   (`gamerev.BuildImages`), so new cards, coins, shields, playmats and packs
+   are found without a published list;
+4. imports what changed, reusing every unchanged image and the master data
+   when its revision did not change, then publishes the generation with its
+   `game.json`.
+
+A game build using another protocol (`client.sdkVersion`) is refused with a
+diagnostic: it needs a program update. A change of the rules bumps
+`gamerev.ImageRules`; a converter change bumps `converter` in
+`internal/provision`. To check the rules against a reviewed plan, set
+`PTCGP_IMAGE_REFERENCE` to a folder holding `index.aladin`, `images.json` and
+`image-index.json` and run `go test ./internal/gamerev`.
 
 The app's pictograms (`ui-icons` outputs, written to `ui/icons/`) are sprites
 of the game's shared UI atlas (`Common/UI/Textures/Common_bundles`). Their
-plan items add a `crop`: the sprite rectangle in the atlas page named by
+plan items (`internal/gamerev/ui_icons.json`) add a `crop`: the sprite rectangle in the atlas page named by
 `source` (top-left origin), and its place on the sprite's original canvas.
 Several items share the atlas blob, which is read from the device once. The
-rectangles change whenever the game repacks its atlas, so they must be
-regenerated for each game revision. `desktop/src/ui/game_icons.rs` lists which
+rectangles change whenever the game repacks its atlas: they are kept only
+while the atlas bundle is the one they were measured on. `desktop/src/ui/game_icons.rs` lists which
 sprite replaces which icon, and keeps the Lucide icon while a sprite is missing.
 
 ## Verification performed during integration

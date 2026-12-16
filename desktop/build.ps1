@@ -6,7 +6,7 @@ param(
 #   ptcgp-private-server.exe  desktop app (GPUI), data importer and Android readers
 #   bin\ptcgp-server.exe      backend: panel, accounts, Android control, game servers
 # Requirements: Go, Rust, both musl targets for the readers and the
-# aarch64-linux-android target for the PvP engine library.
+# aarch64-linux-android target for the loader and game modules.
 # desktop\package.ps1 turns the result into an installer and update packages.
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -16,8 +16,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Output 'bin') | Out-Null
 Push-Location $root
 try {
     $env:GOFLAGS = '-buildvcs=false'
-    # The PvP engine library is embedded in the server: build it first.
-    & (Join-Path $root 'native\pvp\build.ps1')
+    # The loader and game modules are embedded in the server: build them first.
+    & (Join-Path $root 'native\android\build.ps1')
     go build -trimpath -ldflags '-s -w' -o (Join-Path $Output 'bin\ptcgp-server.exe') ./cmd/ptcgp-server
     if ($LASTEXITCODE -ne 0) { throw 'Go build failed' }
     # The readers are compiled into the desktop app, not shipped as files.
