@@ -73,8 +73,8 @@ you intentionally run compatible integration checks against a local dataset.
 - Keep generated `.pb.go` files synchronized with their `.proto` declarations.
 - Never commit `data/`, `certs/`, binaries, traffic captures, Android backups,
   APKs, native libraries, credentials, or personal paths.
-- Keep imported game data in ignored `data/generations/`. Commit only validated
-  extraction plans and compatibility metadata under `profiles/`.
+- Keep imported game data in ignored `data/generations/`. Game profiles are
+  derived from the device; only the extraction rules live in the code.
 - Keep generated native build outputs out of Git. See [Game data](GAME-DATA.md)
   for the runtime layout.
 
@@ -93,13 +93,12 @@ automatically after each release.
 
 ## Release process
 
-1. Update `VERSION` and [CHANGELOG.md](../CHANGELOG.md). Review `server.json`
-   and update it when client compatibility metadata changes.
-2. Verify that the game version, build metadata, contracts, patch manifest,
-   extraction plan, and image index belong to the same validated profile.
-3. Run every validation command above.
-4. Push a tag equal to `v` plus the exact `VERSION` value.
-5. The release workflow builds the Go and Rust executables, then
+1. Update `VERSION` and [CHANGELOG.md](../CHANGELOG.md). When the game
+   protocol changes, regenerate `internal/proto` and update
+   `protocol.SDKVersion` and `protocol.ResponseProtocolVersion`.
+2. Run every validation command above.
+3. Push a tag equal to `v` plus the exact `VERSION` value.
+4. The release workflow builds the Go and Rust executables, then
    `desktop/package.ps1` stages the program folder and packages it with
    [Velopack](https://velopack.io): installer, portable archive, full and delta
    update packages, and the release feed. `vpk upload github` publishes them

@@ -14,6 +14,8 @@ import (
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamerev"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/provision"
 )
 
 func init() {
@@ -25,6 +27,24 @@ func init() {
 			return err
 		}
 		return push(ctx, runner, source, local, relative)
+	}
+	// A device running a build still runs the release it was built from.
+	provision.ModIndexes = func(cfg configuration.Config) gamerev.ModIndexes {
+		mods := gamerev.ModIndexes{Assets: map[string]string{}, Masters: map[string]string{}}
+		entries, _ := os.ReadDir(filepath.Join(Dir(cfg), "builds"))
+		for _, entry := range entries {
+			var m Manifest
+			if !entry.IsDir() || readJSON(filepath.Join(Dir(cfg), "builds", entry.Name(), "manifest.json"), &m) != nil {
+				continue
+			}
+			if m.Index.Asset != "" && m.Base.Asset != "" && m.Index.Asset != m.Base.Asset {
+				mods.Assets[m.Index.Asset] = m.Base.Asset
+			}
+			if m.Index.Master != "" && m.Base.Master != "" && m.Index.Master != m.Base.Master {
+				mods.Masters[m.Index.Master] = m.Base.Master
+			}
+		}
+		return mods
 	}
 }
 

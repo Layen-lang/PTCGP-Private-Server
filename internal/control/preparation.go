@@ -15,6 +15,7 @@ import (
 func (h *Handler) SetPreparation(manager *provision.Manager, prepare func(context.Context, string) error) {
 	h.preparation = manager
 	h.prepare = prepare
+	h.watchGameUpdates()
 }
 func (h *Handler) StartPreparation(serial string) bool {
 	h.preparationMu.Lock()
@@ -36,6 +37,7 @@ func (h *Handler) StartPreparation(serial string) bool {
 			h.preparation.Fail(err)
 			h.journal.Record("prepare", "error", err.Error())
 		}
+		h.forgetGameUpdate()
 	}()
 	return true
 }

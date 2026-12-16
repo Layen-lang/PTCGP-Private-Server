@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/android"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamerev"
 )
 
 const converter = "rust-texture-v1"
@@ -36,6 +38,8 @@ type State struct {
 	Total     int    `json:"total"`
 	Serial    string `json:"serial,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// Usable is set while the previous data stays in use during an update.
+	Usable bool `json:"usable,omitempty"`
 }
 
 type Manager struct {
@@ -51,6 +55,9 @@ func New(cfg configuration.Config, root, program string) *Manager {
 	return &Manager{cfg: cfg, root: root, program: program, state: State{Phase: "restoring", Message: "Chargement des données", Busy: true}}
 }
 func (m *Manager) Status() State { m.mu.RLock(); defer m.mu.RUnlock(); return m.state }
+
+// Config is the configuration of the prepared data.
+func (m *Manager) Config() configuration.Config { m.mu.RLock(); defer m.mu.RUnlock(); return m.cfg }
 
 // Restore makes a complete local generation available without contacting ADB.
 // Android compatibility is checked separately before local mode is enabled.
@@ -319,30 +326,24 @@ func loadReceipt(root, key string) (receipt, error) {
 	}
 	return r, e
 }
-func profileKey(cfg configuration.Config, program string) (string, []byte, []byte, error) {
-	plan, e := os.ReadFile(filepath.Join(program, "profiles", "images-"+cfg.Client.AppVersion+".json"))
-	if e != nil {
-		return "", nil, nil, e
-	}
-	index, e := os.ReadFile(filepath.Join(program, "profiles", "image-index-"+cfg.Client.AppVersion+".json"))
-	if e != nil {
-		return "", nil, nil, e
-	}
+
+// generationKey identifies the data of one game revision. Images follow the
+// image rules, so a change of rules prepares the data again.
+func generationKey(rev gamerev.Revision) string {
 	identity, _ := json.Marshal(struct {
-		Client    any
-		Contract  any
+		Revision  gamerev.Revision
+		Rules     string
 		Converter string
-	}{cfg.Client, cfg.Contracts, converter})
-	return digest(append(append(identity, plan...), index...)), plan, index, nil
+	}{rev, gamerev.ImageRules, converter})
+	return digest(identity)
 }
 
-// Resolve requires a generation for this exact profile. Legacy data must be
-// adopted by Prepare rather than silently being mixed with another release.
+// Resolve requires the generation of the applied game profile.
 func Resolve(cfg configuration.Config, program string) (configuration.Config, error) {
-	key, _, _, err := profileKey(cfg, program)
-	if err != nil {
-		return cfg, err
+	if !cfg.HasGame() {
+		return cfg, android.ErrNotPrepared
 	}
+	key := generationKey(cfg.Game)
 	root := generationRoot(cfg)
 	r, err := loadReceipt(root, key)
 	if err != nil {
@@ -359,6 +360,59 @@ func Resolve(cfg configuration.Config, program string) (configuration.Config, er
 	return cfg, nil
 }
 
+// ModIndexes, when set, lists the indexes of game modification builds and
+// the release indexes they replace.
+var ModIndexes func(cfg configuration.Config) gamerev.ModIndexes
+
+func modIndexes(cfg configuration.Config) gamerev.ModIndexes {
+	if ModIndexes == nil {
+		return gamerev.ModIndexes{}
+	}
+	return ModIndexes(cfg)
+}
+
+func device(source android.Source) (gamerev.Device, gamerev.Shell) {
+	return gamerev.Device{Root: source.Root, Version: source.Version, VersionCode: source.VersionCode, APKs: source.APKs}, android.Shell{Source: source}
+}
+
+// Update describes the game revision found on a device.
+type Update struct {
+	// Available is true when the device runs another revision than the
+	// prepared data (or when no data was prepared).
+	Available bool `json:"available"`
+	// Kind is "content" (new game data for the same game build), "game"
+	// (a new game build) or "first" (nothing prepared yet).
+	Kind     string           `json:"kind,omitempty"`
+	Prepared gamerev.Revision `json:"prepared"`
+	Detected gamerev.Revision `json:"detected"`
+	Serial   string           `json:"serial,omitempty"`
+}
+
+// Check reads the revision the device runs and compares it with the prepared
+// data. It changes nothing.
+func Check(ctx context.Context, cfg configuration.Config) (Update, error) {
+	u := Update{Prepared: cfg.Game}
+	source, err := android.Probe(ctx, android.SystemRunner(), cfg)
+	if err != nil {
+		return u, err
+	}
+	u.Serial = source.Serial
+	dev, sh := device(source)
+	u.Detected, err = gamerev.ReadRevision(ctx, sh, dev, cfg.Android.Package, cfg.Game, modIndexes(cfg))
+	if err != nil {
+		return u, err
+	}
+	switch {
+	case !cfg.HasGame():
+		u.Available, u.Kind = true, "first"
+	case !u.Detected.SameAPK(cfg.Game):
+		u.Available, u.Kind = true, "game"
+	case u.Detected != cfg.Game:
+		u.Available, u.Kind = true, "content"
+	}
+	return u, nil
+}
+
 // Prepare is serialized and cancellable; a failed attempt never changes active.json.
 func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration.Config, err error) {
 	m.mu.Lock()
@@ -366,14 +420,16 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 		m.mu.Unlock()
 		return m.cfg, fmt.Errorf("preparation already running")
 	}
-	m.state = State{Phase: "checking", Message: "Vérification du jeu et de l’émulateur", Busy: true}
+	// Data already prepared stays usable when an update fails.
+	usable := m.state.Ready || m.state.Usable
+	m.state = State{Phase: "checking", Message: "Vérification du jeu et de l’émulateur", Busy: true, Usable: usable}
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.state.Busy = false
 		if err != nil {
-			m.state.Ready = false
+			m.state.Ready = m.state.Usable
 			m.state.Phase = "blocked"
 			m.state.Error = err.Error()
 			m.state.Message = "Préparation interrompue"
@@ -388,7 +444,7 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 	if serial != "" {
 		cfg.Android.Serial = serial
 	}
-	source, err := android.Inspect(ctx, android.SystemRunner(), cfg)
+	source, err := android.Probe(ctx, android.SystemRunner(), cfg)
 	if err != nil {
 		return cfg, err
 	}
@@ -396,18 +452,60 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 	m.mu.Lock()
 	m.state.Serial = source.Serial
 	m.mu.Unlock()
+	dev, sh := device(source)
+	rev, err := gamerev.ReadRevision(ctx, sh, dev, cfg.Android.Package, cfg.Game, modIndexes(cfg))
+	if err != nil {
+		return cfg, err
+	}
+	var previousProfile *gamerev.Profile
+	if active, e := configuration.ActiveGame(cfg.DataRoot()); e == nil {
+		previousProfile = &active
+	}
+	if previousProfile == nil || !previousProfile.Revision.SameAPK(rev) {
+		m.set("checking", "Lecture du nouveau jeu installé")
+	}
+	profile, err := gamerev.Derive(ctx, sh, dev, rev, previousProfile)
+	if err != nil {
+		return cfg, err
+	}
+	if profile.Client.SDKVersion != cfg.Protocol {
+		return cfg, fmt.Errorf("this game version uses protocol %s and this server implements %s; install the server update for this game version", profile.Client.SDKVersion, cfg.Protocol)
+	}
+	cfg = cfg.WithGame(profile)
+	if err = cfg.ValidateGame(); err != nil {
+		return cfg, err
+	}
 	if ready, e := Resolve(cfg, m.program); e == nil {
 		if cleanupErr := cleanupGeneration(filepath.Dir(filepath.Dir(ready.Data.Images))); cleanupErr != nil {
 			slog.Warn("completed import cleanup failed", "error", cleanupErr)
 		}
+		if err = m.activate(cfg, generationKey(rev)); err != nil {
+			return cfg, err
+		}
 		return ready, nil
 	}
-	key, planBytes, index, err := profileKey(cfg, m.program)
+	key := generationKey(rev)
+	m.set("checking", "Lecture de l’index des ressources du jeu")
+	assets, err := gamerev.ReadAssetIndex(ctx, sh, dev, rev)
+	if err != nil && android.RestoreIndex != nil {
+		relative := path.Join("Sharin.Resources", "Default", "index", rev.Asset[:2], rev.Asset+".aladin")
+		if android.RestoreIndex(ctx, android.SystemRunner(), cfg, source, relative) == nil {
+			assets, err = gamerev.ReadAssetIndex(ctx, sh, dev, rev)
+		}
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("read the game asset index: %w", err)
+	}
+	built, ids, err := gamerev.BuildImages(assets)
 	if err != nil {
 		return cfg, err
 	}
-	var plan imagePlan
-	if err = json.Unmarshal(planBytes, &plan); err != nil {
+	plan, err := toPlan(built)
+	if err != nil {
+		return cfg, err
+	}
+	index, err := json.Marshal(ids)
+	if err != nil {
 		return cfg, err
 	}
 	root := generationRoot(cfg)
@@ -685,7 +783,10 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 		}
 	}
 	// The source revision is checked again before publishing.
-	if _, err = android.Inspect(ctx, android.SystemRunner(), cfg); err != nil {
+	if again, e := gamerev.ReadRevision(ctx, sh, dev, cfg.Android.Package, rev, modIndexes(cfg)); e != nil || again != rev {
+		return cfg, fmt.Errorf("the game data changed during the preparation; prepare it again")
+	}
+	if err = WriteJSON(filepath.Join(stage, gamerev.ProfileFile), profile); err != nil {
 		return cfg, err
 	}
 	if err = WriteJSON(filepath.Join(stage, "receipt.json"), newReceipt); err != nil {
@@ -706,7 +807,7 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 		}
 		return cfg, err
 	}
-	if err = WriteJSON(filepath.Join(root, "active.json"), map[string]string{"key": key}); err != nil {
+	if err = m.activate(cfg, key); err != nil {
 		return cfg, err
 	}
 	if cleanupErr := cleanupGeneration(final); cleanupErr != nil {
@@ -720,6 +821,39 @@ func (m *Manager) Prepare(ctx context.Context, serial string) (cfg configuration
 		slog.Warn("old generation cleanup failed", "error", cleanupErr)
 	}
 	return ready, nil
+}
+
+// toPlan converts the derived plan to the importer's input.
+func toPlan(built gamerev.ImagePlan) (imagePlan, error) {
+	plan := imagePlan{Outputs: make([]imageItem, 0, len(built.Outputs)), Blobs: map[string]json.RawMessage{}}
+	for _, item := range built.Outputs {
+		converted := imageItem{Output: item.Output, Category: item.Category, Source: item.Source, Blobs: item.Blobs}
+		if item.Crop != nil {
+			c := imageCrop(*item.Crop)
+			converted.Crop = &c
+		}
+		plan.Outputs = append(plan.Outputs, converted)
+	}
+	for hash, blob := range built.Blobs {
+		raw, err := json.Marshal(imageBlob(blob))
+		if err != nil {
+			return plan, err
+		}
+		plan.Blobs[hash] = raw
+	}
+	return plan, nil
+}
+
+// activate publishes a generation and its game profile to every process:
+// the profile file sits in the generation, and active.json names it.
+func (m *Manager) activate(cfg configuration.Config, key string) error {
+	if err := WriteJSON(filepath.Join(generationRoot(cfg), "active.json"), map[string]string{"key": key}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.cfg = cfg
+	m.mu.Unlock()
+	return nil
 }
 
 // pruneOldGenerations keeps the published, validated generation. Pending and
@@ -840,7 +974,7 @@ func copyFile(from, to string) error {
 func (m *Manager) Fail(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.state.Ready = false
+	m.state.Ready = m.state.Usable
 	m.state.Busy = false
 	m.state.Phase = "blocked"
 	m.state.Error = err.Error()

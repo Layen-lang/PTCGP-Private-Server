@@ -65,7 +65,7 @@ func run(args []string, logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		summary, err := contracts.VerifyProto(cfg.Contracts)
+		summary, err := contracts.InspectProto(contracts.DeclarationOrderV1)
 		if err != nil {
 			return err
 		}
@@ -181,14 +181,11 @@ func runServe(ctx context.Context, args []string, logger *slog.Logger, cfg confi
 	if checkErr != nil {
 		return checkErr
 	}
-	if _, err := contracts.VerifyProto(cfg.Contracts); err != nil {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(*database), 0o700); err != nil {
 		return fmt.Errorf("create database directory: %w", err)
 	}
 	return server.Run(ctx, server.Config{
-		Client: cfg.Client, Contracts: cfg.Contracts,
+		Client:          cfg.Client,
 		Address:         *address,
 		AdminAddress:    *adminAddress,
 		DatabasePath:    *database,

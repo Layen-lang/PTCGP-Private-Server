@@ -32,12 +32,11 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage 'bin') | Out-Null
 Copy-Item -LiteralPath (Join-Path $Build 'ptcgp-private-server.exe') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $Build 'bin\ptcgp-server.exe') -Destination (Join-Path $stage 'bin')
 Copy-Item -LiteralPath (Join-Path $root 'native\THIRD_PARTY_NOTICES.txt') -Destination (Join-Path $stage 'bin')
-foreach ($file in 'server.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE.md', 'SECURITY.md') {
+foreach ($file in 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE.md', 'SECURITY.md') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $stage
 }
 Set-Content -LiteralPath (Join-Path $stage 'VERSION') -Value $Version -NoNewline -Encoding ascii
 Copy-Item -LiteralPath (Join-Path $root 'docs') -Destination (Join-Path $stage 'docs') -Recurse
-Copy-Item -LiteralPath (Join-Path $root 'profiles') -Destination (Join-Path $stage 'profiles') -Recurse
 
 & $Vpk pack `
     --packId PTCGPPrivateServer `

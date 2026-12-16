@@ -243,7 +243,10 @@ impl Bundle {
                 }
                 let mut r = Reader::new(object.data, false);
                 let name = r.string()?;
-                if name != expected {
+                // Some textures carry stray spaces in their names (a pack logo
+                // is "BP001_0040_00_000 _PackLogo_ILL"); the plan, made from
+                // asset addresses, names them without.
+                if name != expected && !(name.contains(' ') && name.replace(' ', "") == expected) {
                     continue;
                 }
                 ensure!(

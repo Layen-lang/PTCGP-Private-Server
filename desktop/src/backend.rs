@@ -9,15 +9,16 @@ use std::process::{Command, Stdio};
 pub struct Installation {
     /// User data (data, certs, server.local.json). Never replaced by updates.
     pub root: PathBuf,
-    /// Program files (bin, profiles, server.json), replaced by every update.
+    /// Program files (this app, bin, VERSION), replaced by every update.
     pub program: PathBuf,
+    /// The optional local settings file (server.local.json in the root).
     pub config: PathBuf,
     pub address: String,
 }
 
 impl Installation {
     /// The program folder is the nearest directory (from the executable
-    /// upwards) holding the published `server.json`. An installed program
+    /// upwards) holding `bin\ptcgp-server.exe`. An installed program
     /// lives in `current` next to Update.exe and user data stays in the parent
     /// folder; in a source checkout both are the same folder.
     pub fn locate() -> Self {
@@ -28,7 +29,7 @@ impl Installation {
         let start = std::env::var_os("PTCGP_ROOT").map(PathBuf::from).unwrap_or(start);
         let mut cursor = Some(start.as_path());
         while let Some(dir) = cursor {
-            if dir.join("server.json").is_file() {
+            if dir.join("bin").join("ptcgp-server.exe").is_file() {
                 program = dir.to_path_buf();
                 break;
             }
@@ -36,13 +37,13 @@ impl Installation {
         }
         let installed = program.file_name().is_some_and(|name| name.eq_ignore_ascii_case("current"));
         let root = program.parent().filter(|parent| installed && parent.join("Update.exe").is_file()).map(Path::to_path_buf).unwrap_or_else(|| program.clone());
-        // PTCGP_CONFIG selects another configuration (side-by-side testing).
-        let config = std::env::var_os("PTCGP_CONFIG").map(|c| program.join(c)).unwrap_or_else(|| program.join("server.json"));
+        // PTCGP_CONFIG selects another settings file (side-by-side testing).
+        let config = std::env::var_os("PTCGP_CONFIG").map(PathBuf::from).unwrap_or_else(|| root.join("server.local.json"));
         let read = |path: PathBuf| std::fs::read_to_string(path).ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok())
             .and_then(|value| value.pointer("/runtime/launcherAddress").and_then(|v| v.as_str()).map(str::to_string));
-        // Local overrides win over the published configuration.
-        let address = read(root.join("server.local.json")).or_else(|| read(config.clone())).unwrap_or_else(|| "127.0.0.1:8080".to_string());
+        // The built-in panel address, unless the settings file changes it.
+        let address = read(config.clone()).unwrap_or_else(|| "127.0.0.1:8080".to_string());
         let address = claim_address(&root, address);
         Installation { root, program, config, address }
     }

@@ -33,6 +33,7 @@
 *.p12
 *.pfx
 .env
+server.local.json
 .env.*
 !.env.example
 

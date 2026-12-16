@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/configuration"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamerev"
 )
 
 type sourceRunner struct {
@@ -30,7 +31,7 @@ func (r *sourceRunner) Run(_ context.Context, _ string, args ...string) ([]byte,
 		}
 		return []byte("2000"), nil
 	case strings.Contains(s, "dumpsys"):
-		return []byte("versionName=" + r.version + "\nnativeLibraryDir=/data/app/game/lib/arm64"), nil
+		return []byte("versionCode=1 minSdk=24\nversionName=" + r.version + "\nnativeLibraryDir=/data/app/game/lib/arm64"), nil
 	case strings.Contains(s, "pm path"):
 		return []byte("package:/data/app/game/base.apk\npackage:/data/app/game/another-assets.apk"), nil
 	case strings.Contains(s, "unzip -l"):
@@ -66,9 +67,9 @@ func TestInspectLibraryInAPK(t *testing.T) {
 		missingAPKLibrary     bool
 	}{
 		{name: "validated split library", hash: strings.Repeat("a", 64)},
-		{name: "unknown split library", hash: strings.Repeat("c", 64), wantError: "validated compatibility profile"},
+		{name: "unknown split library", hash: strings.Repeat("c", 64), wantError: "was updated"},
 		{name: "missing split library", missingAPKLibrary: true, wantError: "in installed APKs"},
-		{name: "empty extraction", hash: "", wantError: "validated compatibility profile"},
+		{name: "empty extraction", hash: "", wantError: "was updated"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := &sourceRunner{abi: "62 0", version: "1.7.2", hash: test.hash, root: true, missingLibrary: true, missingAPKLibrary: test.missingAPKLibrary}
@@ -90,7 +91,7 @@ func TestInspectLibraryInAPK(t *testing.T) {
 }
 
 func TestInspectDoesNotBypassUnreadableExtractedLibrary(t *testing.T) {
-	r := &sourceRunner{version: "1.7.2", root: true, unreadableLibrary: true}
+	r := &sourceRunner{abi: "62 0", version: "1.7.2", root: true, unreadableLibrary: true}
 	_, err := Inspect(context.Background(), r, sourceConfig())
 	if err == nil || !strings.Contains(err.Error(), "cannot read library") {
 		t.Fatalf("error = %v, want library read diagnostic", err)
@@ -106,6 +107,7 @@ func sourceConfig() configuration.Config {
 	c.Android.Serial = "emulator"
 	c.Android.Package = "game"
 	c.Client.AppVersion = "1.7.2"
+	c.Game = gamerev.Revision{AppVersion: "1.7.2", VersionCode: 1, Asset: "bb", Master: "aa"}
 	c.Client.MasterMemoryAladdinHash = "aa"
 	c.Client.AndroidAssetAladdinHash = "bb"
 	c.Patch.Library = "lib.so"

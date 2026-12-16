@@ -34,7 +34,6 @@ import (
 // Config defines the local server runtime.
 type Config struct {
 	Client          protocol.Profile
-	Contracts       contracts.Expectations
 	Address         string
 	AdminAddress    string
 	DatabasePath    string
@@ -51,7 +50,7 @@ type Config struct {
 
 // Run validates dependencies, serves until cancellation, and shuts down cleanly.
 func Run(ctx context.Context, config Config, logger *slog.Logger) error {
-	if _, err := contracts.VerifyProto(config.Contracts); err != nil {
+	if _, err := contracts.InspectProto(contracts.DeclarationOrderV1); err != nil {
 		return err
 	}
 	catalogs, err := catalog.OpenRegistry(config.MasterDataPath, catalog.DefaultLocale, catalog.FallbackLocale)

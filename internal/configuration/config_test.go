@@ -4,166 +4,135 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/binarypatch"
-	"github.com/Layen-lang/PTCGP-Private-Server/internal/contracts"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/gamerev"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/protocol"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/testprofile"
 )
 
-func fixture(t *testing.T) []byte {
-	t.Helper()
-	profile := testprofile.Baseline()
-	data, err := json.Marshal(Config{
-		SchemaVersion: 1,
-		Runtime:       Runtime{Address: "0.0.0.0:443", AdminAddress: "127.0.0.1:8081", LauncherAddress: "127.0.0.1:8080", Database: "data/ptcgp.db", Certificate: "certs/server.pem", PrivateKey: "certs/server-key.pem", CertificateAuthority: "certs/ca.pem", TrafficLog: "data/traffic.jsonl", RuntimeDirectory: "data/runtime"},
-		Android:       Android{Package: "jp.pokemon.pokemontcgp", Activity: "UnityPlayerActivity", RedirectHosts: []string{"example.test"}},
-		Data:          Data{MasterData: "fixtures/master", Images: "fixtures/images"},
-		Client:        profile,
-		Contracts:     contracts.Expectations{Fingerprint: contracts.DeclarationOrderV1, Services: 1, Methods: 1, DescriptorSHA256: strings.Repeat("a", 64)},
-		Patch: binarypatch.Manifest{
-			Name: "fixture", Version: profile.AppVersion, Library: "libfixture.so",
-			SourceSHA256: strings.Repeat("b", 64), TargetSHA256: strings.Repeat("c", 64),
-			Offset: 1, ExpectedHex: "00", ReplacementHex: "01", Rationale: "test",
-		},
-	})
+func TestBuiltInSettingsNeedNoFile(t *testing.T) {
+	root := t.TempDir()
+	c, err := Load(filepath.Join(root, LocalName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	if c.Root != root || c.Runtime.Database != filepath.Join(root, "data", "ptcgp.db") || c.Runtime.LauncherAddress != "127.0.0.1:8080" {
+		t.Fatalf("defaults not resolved from %s: %+v", root, c.Runtime)
+	}
+	if c.Protocol != protocol.SDKVersion || c.Client.ResponseProtocolVersion != protocol.ResponseProtocolVersion || c.Android.Package != GamePackage {
+		t.Fatalf("built-in protocol or game: %+v", c)
+	}
+	if c.HasGame() || c.Data.MasterData != "" || c.Data.Images != "" {
+		t.Fatal("unprepared data must stay empty")
+	}
 }
 
-func TestConfigResolvesRelativeToItsFileAndRejectsUnknownFields(t *testing.T) {
+func TestLocalSettingsOverrideDefaults(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "server.json")
-	data := fixture(t)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
+	path := filepath.Join(root, LocalName)
+	for file, data := range map[string]string{
+		// "retired" is a setting this release no longer knows; game values
+		// are not settings.
+		path: `{"runtime":{"launcherAddress":"127.0.0.1:9090","retired":true},"data":{"masterData":"fixtures/master"},"client":{"sdkVersion":"v1.0.0"},"schemaVersion":1}`,
+		filepath.Join(root, "data", "device.json"): `{"serial":"chosen-device"}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Runtime.Database != filepath.Join(root, "data", "ptcgp.db") ||
-		c.Data.MasterData != filepath.Join(root, "fixtures", "master") ||
-		c.Data.Images != filepath.Join(root, "fixtures", "images") {
-		t.Fatalf("relative paths were not resolved from %s", root)
+	if c.Runtime.LauncherAddress != "127.0.0.1:9090" || c.Runtime.AdminAddress != "127.0.0.1:8081" || c.Android.Serial != "chosen-device" {
+		t.Fatalf("local settings were not applied: %+v", c)
 	}
-	var value map[string]any
-	if err := json.Unmarshal(data, &value); err != nil {
-		t.Fatal(err)
+	if c.Data.MasterData != filepath.Join(root, "fixtures", "master") || c.Protocol != protocol.SDKVersion {
+		t.Fatalf("data path or protocol: %+v", c)
 	}
-	value["typo"] = true
-	data, err = json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"runtime":{"adminAddress":"0.0.0.0:8081"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(path); err == nil {
-		t.Fatal("unknown key accepted")
+		t.Fatal("public administration accepted")
 	}
 }
 
-func TestConfigAcceptsDataResolvedByPreparation(t *testing.T) {
-	var value map[string]any
-	if err := json.Unmarshal(fixture(t), &value); err != nil {
-		t.Fatal(err)
+func TestActiveGameProfileIsApplied(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, LocalName)
+	client := testprofile.Baseline()
+	game := gamerev.Profile{
+		SchemaVersion: 1,
+		Revision:      gamerev.Revision{AppVersion: client.AppVersion, VersionCode: 7, Asset: "0123456789abcdef", Master: "fedcba9876543210"},
+		Client:        client,
+		Patch: binarypatch.Manifest{
+			Name: "fixture", Version: client.AppVersion, Library: "libfixture.so",
+			SourceSHA256: strings.Repeat("b", 64), TargetSHA256: strings.Repeat("c", 64),
+			Offset: 1, ExpectedHex: "00", ReplacementHex: "01", Rationale: "test",
+		},
+		RedirectHosts: []string{"api.example.test"},
 	}
-	delete(value, "data")
-	data, err := json.Marshal(value)
+	game.Client.AndroidAssetAladdinHash, game.Client.MasterMemoryAladdinHash = game.Revision.Asset, game.Revision.Master
+	key := strings.Repeat("d", 64)
+	write := func(p gamerev.Profile) {
+		for name, value := range map[string]any{"active.json": map[string]string{"key": key}, filepath.Join(key, gamerev.ProfileFile): p} {
+			data, _ := json.Marshal(value)
+			target := filepath.Join(GenerationRoot(root), name)
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(game)
+	c, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "server.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
+	if !c.HasGame() || c.Client.AndroidAssetAladdinHash != game.Revision.Asset || !slices.Contains(c.Android.RedirectHosts, "api.example.test") || !slices.Contains(c.Android.RedirectHosts, "pokemon-webapi.appspot.com") {
+		t.Fatalf("game profile not applied: %+v", c)
 	}
-	config, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.Data.MasterData != "" || config.Data.Images != "" {
-		t.Fatal("unprepared data paths should remain empty")
+	game.Patch.Version = "9.9.9"
+	write(game)
+	if c, err = Load(path); err != nil || c.HasGame() {
+		t.Fatalf("patch for another game version applied: %v", err)
 	}
 }
 
-func TestConfigRejectsPatchForAnotherGameVersion(t *testing.T) {
-	var value map[string]any
-	if err := json.Unmarshal(fixture(t), &value); err != nil {
-		t.Fatal(err)
-	}
-	value["patch"].(map[string]any)["version"] = "9.9.9"
-	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "server.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(path); err == nil {
-		t.Fatal("patch for another game version accepted")
-	}
-}
-
-func TestInstalledProgramKeepsLocalSettingsAndFollowsRelease(t *testing.T) {
+func TestInstalledProgramKeepsDataInParent(t *testing.T) {
 	root := t.TempDir()
 	program := filepath.Join(root, "current")
-	if err := os.MkdirAll(filepath.Join(root, "data"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(program, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(program, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for path, data := range map[string][]byte{
-		filepath.Join(root, "Update.exe"):          {},
-		filepath.Join(program, "server.json"):      fixture(t),
-		filepath.Join(root, "data", "device.json"): []byte(`{"serial":"chosen-device"}`),
-		// "retired" is a setting this release no longer knows.
-		filepath.Join(root, LocalName): []byte(`{"runtime":{"launcherAddress":"127.0.0.1:9090","retired":true}}`),
-	} {
-		if err := os.WriteFile(path, data, 0600); err != nil {
+	for _, file := range []string{filepath.Join(root, "Update.exe"), filepath.Join(program, "bin", "ptcgp-server.exe")} {
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var release Config
-	if err := json.Unmarshal(fixture(t), &release); err != nil {
-		t.Fatal(err)
+	if Root(program) != root {
+		t.Fatalf("root of an installed program: %q", Root(program))
 	}
-	got, err := Load(filepath.Join(program, "server.json"))
-	if err != nil {
-		t.Fatal(err)
+	if checkout := t.TempDir(); Root(checkout) != checkout {
+		t.Fatal("a source checkout holds its own data")
 	}
-	if got.Root != root || got.ProgramDir() != program {
-		t.Fatalf("root %q, program %q", got.Root, got.ProgramDir())
+	t.Setenv("PTCGP_PROGRAM_DIR", "")
+	t.Setenv("PTCGP_SERVER_CONFIG", "")
+	t.Chdir(filepath.Join(program, "bin"))
+	if got := ProgramDirectory(); got != program {
+		t.Fatalf("program directory %q", got)
 	}
-	if got.Runtime.LauncherAddress != "127.0.0.1:9090" || got.Android.Serial != "chosen-device" {
-		t.Fatal("local settings were not applied")
-	}
-	if got.Runtime.AdminAddress != release.Runtime.AdminAddress || got.Client != release.Client {
-		t.Fatal("published values were not kept")
-	}
-	if got.Runtime.Database != filepath.Join(root, "data", "ptcgp.db") {
-		t.Fatalf("accounts must stay in the data root, got %q", got.Runtime.Database)
-	}
-}
-
-func TestSourceCheckoutUsesProgramDirectoryAsRoot(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "current")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "server.json"), fixture(t), 0600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := Load(filepath.Join(root, "server.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Root != root {
-		t.Fatalf("root %q", got.Root)
+	if got := DefaultPath(); got != filepath.Join(root, LocalName) {
+		t.Fatalf("settings file %q", got)
 	}
 }

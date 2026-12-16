@@ -112,6 +112,9 @@ func (h *Handler) ensureLocal(ctx context.Context) error {
 	if h.preparation != nil && !h.preparation.Status().Ready {
 		return fmt.Errorf("complete data preparation before enabling local mode")
 	}
+	if err := h.pendingGameUpdate(); err != nil {
+		return err
+	}
 	h.journal.Record("local", "info", "Enabling local mode before launching the account")
 	status, err = h.runner.Action(ctx, ActionLocal)
 	if err != nil {

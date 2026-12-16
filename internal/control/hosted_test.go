@@ -33,7 +33,7 @@ func TestHostedServersRunInsideThePanelProcess(t *testing.T) {
 		return ln.Close()
 	}
 	root := t.TempDir()
-	cfg := configuration.Config{Path: filepath.Join(root, "server.json"), Runtime: configuration.Runtime{RuntimeDirectory: filepath.Join(root, "runtime")}}
+	cfg := configuration.Config{Path: filepath.Join(root, configuration.LocalName), Runtime: configuration.Runtime{RuntimeDirectory: filepath.Join(root, "runtime")}}
 	first := &NativeRunner{cfg: cfg, root: root, server: filepath.Join(root, "bin", "ptcgp-server.exe")}
 	secondCfg := cfg
 	secondCfg.Runtime.RuntimeDirectory = filepath.Join(root, "runtime", "emulators", "b")

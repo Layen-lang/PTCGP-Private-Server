@@ -6,8 +6,19 @@ revision for that game version.
 
 ## Unreleased
 
+## [1.8.1.6] - 2026-12-16
+
 ### Added
 
+- The server follows game updates by itself. It reads the revision the game
+  downloaded from the game's own records, and when the game installed new data
+  or a new build, the app asks to update; Local mode waits until then. The
+  update imports only what changed, keeping every unchanged image and the
+  master data when they did not change. **Later** postpones it until Local mode
+  is requested.
+- A new game build is recognized from the installed game itself: its client
+  identity is read from the game code, and the TLS patch is derived from its
+  TLS library. A build using another protocol is refused with a diagnostic.
 - Game Mods page, with settings for each emulator: giant openings (more than
   10 packs per opening, more cards per pack), dark mode, and versus auto
   battle (the Auto button plays versus battles with the game's own AI, from
@@ -18,12 +29,23 @@ revision for that game version.
 
 ### Changed
 
+- No more `server.json` or `profiles/`: settings have built-in values, which
+  the optional `server.local.json` overrides, and the game profile (client
+  identity, revisions, TLS patch, hosts) is saved with the prepared data in
+  `data/generations/<key>/game.json`.
+- Images are found with rules on asset addresses instead of a published list:
+  new cards, coins, sleeves, playmats and packs need no project release.
+- Upgrading: the first launch prepares the data again (all images are
+  reused). The emulator must be connected for it.
 - The game code now lives in `native/android`: one loader that takes the
   Yaha library's place and loads every module (PvP engine host, versus auto
   battle), built by `native/android/build.ps1`.
 
 ### Fixed
 
+- The logo of pack `BP001_0040`, whose texture name contains a space, is
+  imported.
+- `desktop/build.ps1` builds the game code from `native/android`.
 - Local mode on Android 14 emulators such as LDPlayer 14: installing and
   restoring the certificate no longer fails with
   `nsenter: /proc/0/ns/mnt: No such file or directory`, and the fallback ADB

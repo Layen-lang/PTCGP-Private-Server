@@ -563,5 +563,13 @@
  "accounts.pvp": "Versus progress",
  "accounts.pvpSummary": "{rank} · {points} points",
  "accounts.pvpNoSeason": "No ranked season",
- "accounts.pvpEmpty": "No ranked season or emblem event yet."
+ "accounts.pvpEmpty": "No ranked season or emblem event yet.",
+ "gameUpdate.title": "Game update detected",
+ "gameUpdate.newContent": "The game downloaded new data (cards, packs, events).",
+ "gameUpdate.newGame": "Game version {version} is installed.",
+ "gameUpdate.details": "Update the server data to use it in Local mode. Accounts and images already created are kept.",
+ "gameUpdate.update": "Update",
+ "gameUpdate.retry": "Try again",
+ "gameUpdate.starting": "Starting…",
+ "gameUpdate.later": "Later"
 }

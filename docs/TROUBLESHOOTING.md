@@ -29,7 +29,7 @@ local state.
 | Switching devices or accounts opens preparation | Old panel build, or missing/invalid imported data | Restart the updated launcher; valid imported data is reused for all emulators and accounts |
 | Port already in use | Another process owns a configured or assigned port | Inspect the port named in the error and stop the conflicting process |
 | `HTTP error 404` on every page (1.8.1.1) | Another program, such as Steam, listens on the panel port `8080` | Update to a later release: the panel then moves to a free port by itself |
-| Version or hash mismatch | The installed game build is unsupported | Return to Official mode and use a project release that supports that game build |
+| Version or hash mismatch | The game was updated since its data was prepared | Accept the update the app offers; a game using another protocol needs a newer project release |
 | Preparation is blocked or data fails to load | Game resources are incomplete, or the local generation is missing or damaged | Finish the official game's resource download, then select **Retry preparation** in the panel |
 | The window does not open | `ptcgp-private-server.exe` is missing or `bin\\ptcgp-server.exe` cannot start | Keep both files from the release together and check `data/runtime/launcher.stderr.log` |
 | Official restoration is pending | Stop was requested while the emulator was unavailable | Reconnect the emulator and run the launcher again |
@@ -116,16 +116,17 @@ restoring the TLS patch. It refuses unknown files intentionally.
 1. Keep the emulator connected.
 2. Select that emulator in the panel and select **Official**, or run
    `ptcgp-private-server.exe online -Serial <serial>`.
-3. Confirm the installed game is a version supported by the current project
-   release, as stated in the root [README](../README.md).
-4. Install a project release that supports that version, if one is available.
+3. Accept the game update the app offers, or select **Retry preparation**:
+   the TLS patch is derived again from the installed game.
+4. If preparation reports another game protocol, install a project release
+   that supports that game version, if one is available.
 
-Do not edit hashes in `server.json` to bypass verification. A forced patch on
+Do not edit `game.json` in a data generation to bypass verification. A forced patch on
 an unknown library can leave the game installation unusable.
 
 ## Missing or damaged game data
 
-The release contains extraction profiles and tools, not the game's images or
+The release contains extraction rules and tools, not the game's images or
 master data. The panel imports them from the installed game into
 `data/generations/`. Start the official game and finish its resource download,
 then return to the panel and select **Retry preparation**. Keep the

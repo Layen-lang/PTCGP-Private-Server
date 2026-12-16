@@ -1,18 +1,14 @@
 # Configuration reference
 
-The release works with the bundled `server.json`; most users need no
-configuration. This reference is for development, fixed-device selection, and
-diagnosis.
+The program has no configuration file: every setting has a built-in value, and
+most users need no configuration. This reference is for development,
+fixed-device selection, and diagnosis.
 
 ## Local settings
 
-`server.json` belongs to the program: every update replaces it, so new fields
-and new compatibility metadata arrive with the release. Do not edit it in an
-installed app.
-
 To change a setting, create `server.local.json` in the installation folder
-(next to `Update.exe`, or next to `server.json` in a source checkout) and put
-only the values you want to change in it:
+(next to `Update.exe`, or at the root of a source checkout) and put only the
+values you want to change in it:
 
 ```json
 {
@@ -21,30 +17,29 @@ only the values you want to change in it:
 }
 ```
 
-Each value in this file replaces the published one; everything else keeps
+Each value in this file replaces the built-in one; everything else keeps
 following the installed release. A setting that a later release no longer
-knows is ignored.
+knows is ignored, and game values (`client`, `patch`) are not settings: they
+come from the prepared data. Invalid addresses stop startup.
 
-The published configuration file is strict JSON. Unknown fields, missing required values,
-invalid addresses, and incompatible release metadata stop startup.
+## Selecting a settings file
 
-## Selecting a configuration file
-
-By default, the launcher searches for `server.json` from the current directory
-upward, then beside the installed executables. Override it with either:
+By default, the program reads `server.local.json` from the installation folder.
+The program folder is the one holding `bin\ptcgp-server.exe`. Override the
+settings file with either:
 
 ```bat
-ptcgp-private-server.exe --config C:\path\to\server.json
+ptcgp-private-server.exe --config C:\path\to\settings.json
 ```
 
 ```powershell
-$env:PTCGP_SERVER_CONFIG = 'C:\path\to\server.json'
+$env:PTCGP_SERVER_CONFIG = 'C:\path\to\settings.json'
 .\ptcgp-private-server.exe ui
 ```
 
-Relative data and runtime paths are resolved from the installation folder
-(the parent of `current` in an installed app, otherwise the directory containing
-the configuration file), not from the terminal's current directory.
+The folder of the settings file is the data folder: relative data and runtime
+paths are resolved from it (the parent of `current` in an installed app,
+otherwise the source checkout), not from the terminal's current directory.
 
 ## Runtime
 
@@ -86,8 +81,8 @@ addresses are saved in `data/runtime/emulators.json`; additional device runtime
 files live under `data/runtime/emulators/`. Accounts and imported data are shared.
 These runtime paths assume the default `runtime.runtimeDirectory`.
 For a temporary command-line device override, use `-Serial` instead of editing the file.
-Do not change package, activity, routing, or host values unless you are building
-and validating a different supported client profile.
+The game's own hosts come from the prepared data; `android.redirectHosts` only
+adds hosts the game's code does not name.
 
 ## Data
 
@@ -96,32 +91,35 @@ and validating a different supported client profile.
 | `data.masterData` | Locale-aware master-data directory |
 | `data.images` | Indexed image directory |
 
-The bundled `server.json` does not set these paths. Before the panel enables
+These paths have no built-in value. Before the panel enables
 Local mode, the launcher resolves a validated generation under
 `data/generations/`. The server performs the same resolution when started
 directly. Do not point these fields at an incomplete `.pending` generation;
 only development installations normally override them.
 
-## Client, contracts, and patch
+## Game profile
 
-The `client`, `contracts`, and `patch` sections describe one approved game
-build:
+The game protocol (Takasho) the server implements, and the version it answers
+with, are compiled in (`protocol.SDKVersion` and
+`protocol.ResponseProtocolVersion`, next to the generated messages).
 
-- `client` pins application, SDK, protocol, host, and build identifiers;
-- `contracts` pins the Protobuf descriptor fingerprint compiled into the
-  server;
-- `patch` defines a byte- and hash-guarded TLS patch for the exact native
-  library.
+Everything that depends on the game is read from the device when the data is
+prepared and saved with it, in `data/generations/<key>/game.json`:
 
-These values are release metadata, not user preferences. Do not edit version or
-hash fields to bypass compatibility checks. Supporting another game build
-requires a newly validated profile and patch.
+- the client identity (application version, build hash, SDK versions, hosts),
+  read from the installed game's code and configuration;
+- the asset and master-data revisions, read from the game's own download record;
+- the byte- and hash-guarded TLS patch, derived from the game's TLS library.
+
+A game build that uses another protocol than `protocol.SDKVersion` is refused:
+it needs a program update. Do not edit `game.json`; prepare the data again.
 
 ## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
-| `PTCGP_SERVER_CONFIG` | Select another configuration file |
+| `PTCGP_SERVER_CONFIG` | Select another settings file |
+| `PTCGP_PROGRAM_DIR` | Select the program folder (development) |
 | `PTCGP_ADB_SERIAL` | Select a default ADB device serial |
 | `PTCGP_TEST_MASTER_DATA` | Opt in to development integration checks against a local dataset |
 
@@ -151,7 +149,7 @@ ptcgp-private-server.exe [action] [options]
 | `-Package <name>` | Override the Android package for this command |
 | `-NoOpen` | Do not open the desktop window |
 | `-Json` | Print action or status output as JSON |
-| `--config <path>` | Use another `server.json` |
+| `--config <path>` | Use another settings file |
 
 Windows-style option names are case-insensitive. Example:
 
