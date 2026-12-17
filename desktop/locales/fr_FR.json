@@ -571,5 +571,6 @@
  "gameUpdate.update": "Mettre à jour",
  "gameUpdate.retry": "Réessayer",
  "gameUpdate.starting": "Démarrage…",
- "gameUpdate.later": "Plus tard"
+ "gameUpdate.later": "Plus tard",
+ "gameMods.needsUpdate": "Mettez d'abord à jour les données du jeu : le jeu de cet émulateur utilise d'autres données que celles préparées."
 }

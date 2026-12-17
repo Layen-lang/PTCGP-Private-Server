@@ -282,7 +282,10 @@ impl GameModsPage {
                 self.notice = Some(if failed.is_empty() { t(notice) } else { tf("gameMods.partly", &[("names", &failed.join(", "))]) });
             }
             Err(error) => {
-                self.error = error.to_string();
+                let message = error.to_string();
+                // The server refuses while the game runs other data than the
+                // prepared one; the update window offers to update.
+                self.error = if message.to_lowercase().contains("game update detected") { t("gameMods.needsUpdate") } else { message };
                 self.reload(cx);
             }
         }

@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -83,6 +84,11 @@ func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errModsGameUpdate refuses to apply game modifications while the game runs
+// other data than the prepared one. Like ErrGameUpdate, the application
+// recognizes it and asks to update.
+var errModsGameUpdate = errors.New("game update detected: update the game data before applying game mods")
+
 func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg configuration.Config, store *gamemods.Store, action string) {
 	operation := "game-mods"
 	if !h.tryStartOperation(operation) {
@@ -97,6 +103,13 @@ func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg con
 	serial := h.currentSerial()
 	if serial == "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Connect a device with the game first."})
+		return
+	}
+	// Builds are made for the prepared game data: a device running other
+	// data would get files of another revision.
+	if action == "apply" && h.pendingGameUpdate() != nil {
+		h.journal.Record(operation, "error", errModsGameUpdate.Error())
+		writeJSON(w, http.StatusConflict, map[string]string{"error": errModsGameUpdate.Error()})
 		return
 	}
 	step("Checking the game on " + serial)

@@ -29,6 +29,12 @@ revision for that game version.
   shell alters binary output (LDPlayer 9 and 14): the game library was read
   with extra bytes and refused as invalid. A read that does not match the
   file's size on the device is now reported as such.
+- Game Mods no longer fail for good with "original asset index is damaged".
+  A copy of the game's index kept on the PC that does not match its name (read
+  while a modified copy stood on the emulator) is read again, and an emulator
+  holding only a modified copy is reported as such.
+- Applying Game Mods waits for a pending game update, like Local mode: mods
+  are built for the prepared game data, which another emulator may not run.
 
 ## [1.8.1.6] - 2026-12-16
 
