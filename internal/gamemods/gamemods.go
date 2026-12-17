@@ -66,10 +66,12 @@ type Definition struct {
 	// Official reports a modification that may be kept in official mode.
 	Official bool `json:"official,omitempty"`
 	// Native reports a modification of the game's code rather than its
-	// files: it is not built, the server installs its game module (Module,
-	// built from native/android/mods/<Module>) on the devices (see
-	// NativeModules), in local and official mode alike.
-	Native bool   `json:"native,omitempty"`
+	// files: it is not built.
+	Native bool `json:"native,omitempty"`
+	// Module is the game module (native/android/mods/<Module>) the server
+	// installs on the devices where the modification is applied (see
+	// NativeModules), in local and official mode alike: all of a Native
+	// modification, or the part of a built one that game files cannot do.
 	Module string `json:"-"`
 	// normalize validates settings and returns their canonical form.
 	normalize func(json.RawMessage) (json.RawMessage, error)
@@ -81,7 +83,9 @@ type Definition struct {
 // here and its card and translations in the desktop page.
 var Catalog = []Definition{
 	{ID: "boosters", Defaults: json.RawMessage(`{"cards":20,"packCounts":[15,50]}`), normalize: normalizeBoosters},
-	{ID: "darkMode", Defaults: json.RawMessage(`{}`), Official: true, normalize: noSettings},
+	// Interface files built on the PC, and a game module for the screens of
+	// the game package (start-up, transition window).
+	{ID: "darkMode", Defaults: json.RawMessage(`{}`), Official: true, Module: nativemods.DarkMode, normalize: noSettings},
 	// The Auto button of versus battles, played by the game's battle AI.
 	{ID: AutoBattle, Defaults: json.RawMessage(`{}`), Official: true, Native: true, Module: nativemods.Auto, normalize: noSettings},
 }
@@ -461,9 +465,9 @@ func (s *Store) SaveSettings(serial string, settings Settings) error {
 	return s.setDevices(map[string]deviceState{serial: d})
 }
 
-// NativeModules lists the game modules of the Native modifications the
-// applied settings of serial enable in its mode (local, or official), in
-// catalog order: they belong on the device.
+// NativeModules lists the game modules of the modifications the applied
+// settings of serial enable in its mode (local, or official), in catalog
+// order: they belong on the device.
 func (s *Store) NativeModules(serial string, local bool) []string {
 	applied := s.applied(serial)
 	if applied == nil {
@@ -471,7 +475,7 @@ func (s *Store) NativeModules(serial string, local bool) []string {
 	}
 	var modules []string
 	for _, d := range Catalog {
-		if e := applied.Modifications[d.ID]; d.Native && e.Enabled && (local || e.Official) {
+		if e := applied.Modifications[d.ID]; d.Module != "" && e.Enabled && (local || e.Official) {
 			modules = append(modules, d.Module)
 		}
 	}

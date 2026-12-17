@@ -159,7 +159,9 @@ between Local and Official then installs the right mods by itself.
 **Restore the original game** turns every mod off on that emulator.
 
 Asset mods (giant openings, dark mode) are built on the PC from the game's own
-files the first time, then reused. After an official game data update the
+files the first time, then reused. Dark mode also installs a game module, like
+versus auto battle, for the screens those files cannot reach (the transition
+between screens, the background under the collection). After an official game data update the
 game downloads its files again; apply the mods again once it is done.
 
 ## Traffic

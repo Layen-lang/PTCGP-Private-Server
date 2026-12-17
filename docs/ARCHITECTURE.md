@@ -155,7 +155,9 @@ Game Mods come in two kinds, listed in one catalog (`internal/gamemods`):
   sees a new revision to download. The original files are kept on the PC and
   pushed back when a mod leaves.
 - **Code mods** (versus auto battle, and the PvP engine host in local mode)
-  run inside the game. `native/android` builds a loader and one library per
+  run inside the game. An asset mod may have a module too, for what game
+  files cannot reach: dark mode recolors the screens of the game package and
+  downloaded scenes in memory. `native/android` builds a loader and one library per
   module; `internal/control/game_code.go` installs the loader in place of
   the game's Yaha library, keeps the real one as its dependency, and puts the
   modules beside it. The loader also reports the game's integrity checks as

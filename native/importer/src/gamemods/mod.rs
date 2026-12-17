@@ -26,7 +26,7 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 
 /// Version of the generated files; a build cache made by another engine is
 /// rebuilt.
-pub const ENGINE: u32 = 12;
+pub const ENGINE: u32 = 13;
 
 type Apply = fn(&mut Workspace, &Json) -> Result<Json>;
 

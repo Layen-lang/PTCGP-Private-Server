@@ -15,7 +15,10 @@ type Shell struct{ Source Source }
 
 func (s Shell) wrap(command string) string {
 	if s.Source.UseSU {
-		return "su -c " + ShellQuote(command)
+		// LDPlayer's su can allocate a PTY even for adb exec-out; its ONLCR
+		// processing turns LF into CRLF in binary output (as the importer's
+		// live source notes).
+		return "su -c " + ShellQuote("stty -onlcr 2>/dev/null; "+command)
 	}
 	return command
 }

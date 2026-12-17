@@ -4,7 +4,31 @@ All notable project changes are documented here. The first three version
 components identify the compatible game version; the fourth is the project
 revision for that game version.
 
-## Unreleased
+## [1.8.1.7] - 2026-12-17
+
+### Changed
+
+- Dark mode is more consistent across screens: texts and pictograms keep
+  their contrast (white labels stay white, gray labels turn lighter), item
+  and expansion icons and tinted pictures keep their colors, navy shadows no
+  longer glow blue, and light gradients darken as a whole instead of half.
+  Apply the mods again to rebuild it.
+- Dark mode now also darkens battles: the default battle field turns dark,
+  keeping its blue and red turn colors. The publishers' logos at start-up are
+  light on the dark splash, and the light headers of the battle results
+  (experience, rewards, statistics) turn dark too.
+- Dark mode now also darkens the white transition between screens and the
+  light background under the collection. Those are not in the game's
+  modifiable files: dark mode installs a game module for them, like versus
+  auto battle. The start-up screen stays light for now, as it is over before
+  game modules load.
+
+### Fixed
+
+- Preparation reads the installed game correctly on emulators whose root
+  shell alters binary output (LDPlayer 9 and 14): the game library was read
+  with extra bytes and refused as invalid. A read that does not match the
+  file's size on the device is now reported as such.
 
 ## [1.8.1.6] - 2026-12-16
 
