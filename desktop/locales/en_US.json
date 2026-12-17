@@ -571,5 +571,6 @@
  "gameUpdate.update": "Update",
  "gameUpdate.retry": "Try again",
  "gameUpdate.starting": "Starting…",
- "gameUpdate.later": "Later"
+ "gameUpdate.later": "Later",
+ "gameMods.needsUpdate": "Update the game data first: the game on this emulator runs other data than the prepared one."
 }

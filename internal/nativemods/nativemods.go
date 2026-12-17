@@ -26,6 +26,10 @@ const (
 	// Auto plays the Auto button of versus battles (game modification
 	// gamemods.AutoBattle).
 	Auto = "auto"
+	// DarkMode recolors the start-up screen and the transition window,
+	// scenes of the game package (game modification "darkMode", whose
+	// interface files are built on the PC).
+	DarkMode = "darkmode"
 )
 
 // Dependency is the name the real Yaha library takes next to the loader,

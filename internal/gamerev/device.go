@@ -74,7 +74,23 @@ func read(ctx context.Context, sh Shell, file string) ([]byte, error) {
 	if err := sh.Read(ctx, "cat "+quote(file)+" 2>/dev/null", &out); err != nil {
 		return nil, err
 	}
-	return out.Bytes(), nil
+	size, err := sh.Run(ctx, "stat -c %s "+quote(file)+" 2>/dev/null")
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), intact(file, out.Len(), strings.TrimSpace(size))
+}
+
+// intact checks that a binary read kept the size the device reports: some
+// emulators pass command output through a terminal that alters bytes.
+func intact(name string, got int, want string) error {
+	if want == "" {
+		return nil // nothing to read: the caller reports the missing file
+	}
+	if size, err := strconv.Atoi(want); err != nil || size != got {
+		return fmt.Errorf("reading %s through ADB altered it (%d bytes received, %s on the device); this emulator's root shell is not supported", path.Base(name), got, want)
+	}
+	return nil
 }
 
 // exists does not rely on exit codes, which adb exec-out does not return.
@@ -182,7 +198,20 @@ func readEntry(ctx context.Context, sh Shell, apks []string, entry string) ([]by
 	for _, apk := range apks {
 		var out bytes.Buffer
 		if err := sh.Read(ctx, "unzip -p "+quote(apk)+" "+quote(entry)+" 2>/dev/null", &out); err == nil && out.Len() > 0 {
-			return out.Bytes(), nil
+			listing, err := sh.Run(ctx, "unzip -l "+quote(apk)+" "+quote(entry)+" 2>/dev/null")
+			if err != nil {
+				return nil, err
+			}
+			size := ""
+			for _, line := range strings.Split(listing, "\n") {
+				if fields := strings.Fields(line); len(fields) >= 2 && fields[len(fields)-1] == entry {
+					size = fields[0]
+				}
+			}
+			if size == "" {
+				return nil, fmt.Errorf("the size of %s is not listed in %s", entry, path.Base(apk))
+			}
+			return out.Bytes(), intact(entry, out.Len(), size)
 		}
 	}
 	return nil, fmt.Errorf("%s is not in the installed game", entry)

@@ -14,11 +14,14 @@ android/
   mods/
     pvp/        local PvP engine host (local mode)
     auto/       versus auto-battle (game modification "autoBattle")
+    darkmode/   screens of game modification "darkMode" out of reach of
+                its game files (transition window, backdrops)
 ```
 
 ## How it reaches the game
 
-The game always loads its Yaha HTTP library at start-up. When a device
+The game loads its Yaha HTTP library when it first goes online, once the
+start-up screen is over (about six seconds after it appears). When a device
 needs any module, the server (`internal/control/game_code.go`) puts the
 loader under that library's name and keeps the real library next to it as
 `libptcgp_yaha.so`, which the loader depends on: the game still finds every
@@ -33,8 +36,8 @@ reads clear except the emulator one, which any emulator player sends.
 A device needs:
 
 - `pvp` in local mode;
-- the module of every enabled code modification, in local and official
-  mode alike.
+- the module of every applied modification that has one (code
+  modifications, and dark mode), in local and official mode alike.
 
 Files are replaced by renaming, so a running game keeps what it loaded; a
 change applies when the game starts again.

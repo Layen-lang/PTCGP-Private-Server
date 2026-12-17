@@ -26,7 +26,7 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 
 /// Version of the generated files; a build cache made by another engine is
 /// rebuilt.
-pub const ENGINE: u32 = 12;
+pub const ENGINE: u32 = 13;
 
 type Apply = fn(&mut Workspace, &Json) -> Result<Json>;
 
@@ -83,6 +83,26 @@ impl Originals {
     }
     fn file(&mut self, path: &str) -> Result<Vec<u8>> {
         self.get(path, |s| s.device()?.file(path))
+    }
+    /// The release index of `namespace` named `hash`. A copy kept on the PC
+    /// that does not match its name is read again from the device: it may
+    /// have been read while a game modification build stood in its place.
+    fn index(&mut self, namespace: &str, hash: u64) -> Result<Vec<u8>> {
+        let path = aladin::index_path(namespace, hash);
+        let data = self.file(&path)?;
+        if aladin::hash(&data) == hash {
+            return Ok(data);
+        }
+        let _ = fs::remove_file(self.dir.join(&path));
+        let data = self.file(&path)?;
+        if aladin::hash(&data) != hash {
+            let _ = fs::remove_file(self.dir.join(&path));
+            bail!(
+                "the original {namespace} index {} is not on the emulator: it holds a modified copy (game modifications installed by another copy of the app?); restore the original game, or let the game download its data again",
+                aladin::hex(hash)
+            );
+        }
+        Ok(data)
     }
     fn blob(&mut self, namespace: &str, row: aladin::Row) -> Result<Vec<u8>> {
         let path = aladin::blob_path(namespace, row.blob);
@@ -166,10 +186,8 @@ fn build(request: &Path, out: &Path) -> Result<()> {
     let master_hash = valid_hash(&req.master_index)?;
     let mut originals = Originals { dir: req.originals.clone(), device: None, read: Vec::new() };
     progress("originals", json!({}));
-    let asset_index = originals.file(&aladin::index_path(ASSETS, asset_hash))?;
-    let master_index = originals.file(&aladin::index_path(MASTER, master_hash))?;
-    ensure!(aladin::hash(&asset_index) == asset_hash, "original asset index is damaged");
-    ensure!(aladin::hash(&master_index) == master_hash, "original master index is damaged");
+    let asset_index = originals.index(ASSETS, asset_hash)?;
+    let master_index = originals.index(MASTER, master_hash)?;
     let mut ws = Workspace {
         originals,
         assets: aladin::Index::parse(asset_index)?,

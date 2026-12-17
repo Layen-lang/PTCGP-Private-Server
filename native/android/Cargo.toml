@@ -2,7 +2,7 @@
 # by build.ps1, which places the libraries where the server embeds them.
 [workspace]
 resolver = "2"
-members = ["runtime", "loader", "mods/pvp", "mods/auto"]
+members = ["runtime", "loader", "mods/pvp", "mods/auto", "mods/darkmode"]
 
 [workspace.package]
 version = "0.0.0"

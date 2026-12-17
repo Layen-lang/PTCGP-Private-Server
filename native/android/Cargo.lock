@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ptcgp-mod-darkmode"
+version = "0.0.0"
+dependencies = [
+ "ptcgp-runtime",
+]
+
+[[package]]
 name = "ptcgp-mod-pvp"
 version = "0.0.0"
 dependencies = [
