@@ -461,7 +461,7 @@
  "gameMods.step.originals": "Reading the original game files…",
  "gameMods.step.building": "Preparing the modifications…",
  "gameMods.step.writing": "Writing the modified files…",
- "gameMods.step.copying": "Copying to the emulator…",
+ "gameMods.step.copying": "Copying to the device…",
  "gameMods.step.restoring": "Putting the original files back…",
  "gameMods.step.working": "Working…",
  "gameMods.boosters.title": "Giant openings",
@@ -484,12 +484,12 @@
  "gameMods.autoBattle.description": "Let the AI play your matches, ranked ones included.",
  "gameMods.cancel": "Cancel",
  "gameMods.device.modified": "Modified game",
- "gameMods.device.none": "No emulator selected",
+ "gameMods.device.none": "No device selected",
  "gameMods.bar.one": "1 change for {device}",
  "gameMods.bar.many": "{count} changes for {device}",
  "gameMods.bar.pending": "Changes not installed on {device} yet",
  "gameMods.bar.note": "They apply the next time the game starts.",
- "gameMods.intro": "These mods change the game of the emulator chosen at the top. They are on in local mode. Tick “Also online” to keep a mod on the official servers.",
+ "gameMods.intro": "These mods change the game of the device chosen at the top. They are on in local mode. Tick “Also online” to keep a mod on the official servers.",
  "gameMods.online": "Also online",
  "gameMods.onlineHint": "The mod stays on with the official servers (no risk).",
  "versus.title": "Versus",
@@ -572,5 +572,5 @@
  "gameUpdate.retry": "Try again",
  "gameUpdate.starting": "Starting…",
  "gameUpdate.later": "Later",
- "gameMods.needsUpdate": "Update the game data first: the game on this emulator runs other data than the prepared one."
+ "gameMods.needsUpdate": "Update the game data first: the game on this device runs other data than the prepared one."
 }

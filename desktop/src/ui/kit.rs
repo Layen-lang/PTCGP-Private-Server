@@ -33,6 +33,13 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Icon {
     Icon::empty().path(SharedString::from(crate::ui::game_icons::asset_path(name))).size(px(size)).text_color(color)
 }
 
+/// Loading icon that keeps turning while something is in progress.
+pub fn spinner(size: f32, color: Hsla) -> AnyElement {
+    icon("loader-circle", size, color)
+        .with_animation("spinner", Animation::new(std::time::Duration::from_millis(900)).repeat(), |this, delta| this.transform(Transformation::rotate(percentage(delta))))
+        .into_any_element()
+}
+
 pub fn logo(size: f32, color: Hsla) -> Svg {
     svg().path("app/logo.svg").size(px(size)).text_color(color)
 }

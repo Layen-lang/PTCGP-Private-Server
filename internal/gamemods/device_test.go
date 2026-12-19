@@ -22,6 +22,23 @@ type fakeDevice struct {
 	files          map[string][]byte
 	longestCommand string
 	commands       int
+	pushes         int
+	// phone refuses adb pushes into this folder (a real phone: adb cannot
+	// chown files in Android/data).
+	phone string
+	// flaky fails the next shell command that places staged files once
+	// (Wi-Fi: exit 255, no output).
+	flaky bool
+}
+
+// exists reports whether a device path is a file or a folder.
+func (d *fakeDevice) exists(p string) bool {
+	for f := range d.files {
+		if f == p || strings.HasPrefix(f, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func unquote(args string) []string {
@@ -38,7 +55,11 @@ func (d *fakeDevice) Run(_ context.Context, name string, args ...string) ([]byte
 	}
 	switch args[2] {
 	case "push":
+		d.pushes++
 		local, target := args[3], args[4]
+		if d.phone != "" && strings.HasPrefix(target, d.phone+"/") {
+			return []byte("adb: error: remote fchown failed: Operation not permitted"), fmt.Errorf("exit status 1")
+		}
 		info, err := os.Stat(local)
 		if err != nil {
 			return nil, err
@@ -48,8 +69,12 @@ func (d *fakeDevice) Run(_ context.Context, name string, args ...string) ([]byte
 			d.files[target] = data
 			return nil, nil
 		}
-		// A folder pushed into an existing folder lands inside it.
-		base := path.Join(strings.TrimSuffix(target, "/"), filepath.Base(local))
+		// A folder pushed into an existing folder lands inside it, otherwise
+		// it becomes the target.
+		base := strings.TrimSuffix(target, "/")
+		if strings.HasSuffix(target, "/") || d.exists(base) {
+			base = path.Join(base, filepath.Base(local))
+		}
 		return nil, filepath.WalkDir(local, func(p string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() {
 				return err
@@ -66,6 +91,38 @@ func (d *fakeDevice) Run(_ context.Context, name string, args ...string) ([]byte
 			d.longestCommand = command
 		}
 		switch {
+		case strings.HasPrefix(command, "cd ") && strings.Contains(command, "find . -type f"):
+			if d.flaky {
+				d.flaky = false
+				return nil, fmt.Errorf("exit status 255")
+			}
+			stage, rest, _ := strings.Cut(strings.TrimPrefix(command, "cd "), " && find")
+			_, rest, _ = strings.Cut(rest, "t=")
+			root, _, _ := strings.Cut(rest, `/"`)
+			stage, root = unquote(stage)[0], unquote(root)[0]
+			for f, data := range d.files {
+				if rel, ok := strings.CutPrefix(f, stage+"/"); ok {
+					d.files[path.Join(root, rel)] = data
+					delete(d.files, f)
+				}
+			}
+			return nil, nil
+		case strings.HasPrefix(command, "rm -rf "):
+			stage := unquote(strings.TrimPrefix(command, "rm -rf "))[0]
+			for f := range d.files {
+				if strings.HasPrefix(f, stage+"/") {
+					delete(d.files, f)
+				}
+			}
+			return nil, nil
+		case strings.HasPrefix(command, "mkdir -p ") && strings.Contains(command, " && cp "):
+			// push's root copy of one file through a temporary file.
+			parts := strings.Split(command, " && ")
+			cp := unquote(strings.TrimPrefix(parts[1], "cp "))
+			move, _, _ := strings.Cut(strings.TrimPrefix(parts[3], "mv -f "), "; r=")
+			d.files[unquote(move)[1]] = d.files[cp[0]]
+			delete(d.files, cp[0])
+			return nil, nil
 		case strings.HasPrefix(command, "cd "):
 			head, rest, _ := strings.Cut(strings.TrimPrefix(command, "cd "), " && for f in ")
 			list, _, _ := strings.Cut(rest, "; do")
@@ -95,6 +152,20 @@ func (d *fakeDevice) Run(_ context.Context, name string, args ...string) ([]byte
 }
 
 func TestManyFilesInstallAndRestore(t *testing.T) {
+	testManyFiles(t, &fakeDevice{files: map[string][]byte{}})
+}
+
+// A real phone over Wi-Fi: adb cannot write the game folder and one
+// command fails once. The files go in one push, not one by one.
+func TestManyFilesOnPhoneOverWiFi(t *testing.T) {
+	device := &fakeDevice{files: map[string][]byte{}, phone: "/data/data/game/files", flaky: true}
+	testManyFiles(t, device)
+	if device.pushes > 20 {
+		t.Fatalf("%d adb pushes for one install and restoration", device.pushes)
+	}
+}
+
+func testManyFiles(t *testing.T, device *fakeDevice) {
 	dir := t.TempDir()
 	s := &Store{dir: dir, devices: map[string]Installation{}}
 	root := "/data/data/game/files"
@@ -133,7 +204,6 @@ func TestManyFilesInstallAndRestore(t *testing.T) {
 		write(filepath.Join(dir, "originals", filepath.FromSlash(f)), "original")
 	}
 
-	device := &fakeDevice{files: map[string][]byte{}}
 	if err := s.install(context.Background(), device, source, id, m, nil); err != nil {
 		t.Fatal(err)
 	}

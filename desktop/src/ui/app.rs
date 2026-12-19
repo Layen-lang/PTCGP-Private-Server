@@ -672,7 +672,7 @@ impl AppView {
             let disabled = self.controls_busy() || !ready || self.restarting;
             let (bg, fg) = if ready && !self.restarting { (p.brand, p.on_brand) } else { ({ let mut c = p.sidebar_ink; c.a = 0.08; c }, p.sidebar_ink) };
             let mut button = div().id("update").flex().items_center().justify_center().gap(px(7.)).min_h(px(32.)).px(px(9.)).py(px(6.)).rounded(px(9.)).bg(bg).text_color(fg)
-                .child(icon(name, 15., fg))
+                .child(if downloading && !self.restarting { kit::spinner(15., fg) } else { icon(name, 15., fg).into_any_element() })
                 .child(div().flex().flex_col().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(label)
                     .when(downloading, |d| d.child(div().text_size(px(11.)).child(format!("{}%{}", progress.round(), version.as_ref().map(|v| format!(" · {v}")).unwrap_or_default()))))
                     .when_some(version.clone().filter(|_| ready && !self.restarting), |d, v| d.child(div().text_size(px(11.)).child(tf("prepare.updateVersion", &[("version", &v)])))));
@@ -844,7 +844,7 @@ impl AppView {
     }
 
     fn loading(&self, p: &Palette) -> AnyElement {
-        div().size_full().min_h(px(400.)).flex().items_center().justify_center().gap(px(12.)).text_color(p.muted).child(icon("loader-circle", 18., p.muted)).child(t("common.loading")).into_any_element()
+        div().size_full().min_h(px(400.)).flex().items_center().justify_center().gap(px(12.)).text_color(p.muted).child(kit::spinner(18., p.muted)).child(t("common.loading")).into_any_element()
     }
 
     fn render_route(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -966,7 +966,7 @@ impl AppView {
         };
         let failed = matches!(self.backend, Backend::Failed(_));
         Some(div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.)).text_color(if failed { p.danger } else { p.muted })
-            .child(icon(if failed { "circle-alert" } else { "loader-circle" }, 20., if failed { p.danger } else { p.muted }))
+            .child(if failed { icon("circle-alert", 20., p.danger).into_any_element() } else { kit::spinner(20., p.muted) })
             .child(message).into_any_element())
     }
 }

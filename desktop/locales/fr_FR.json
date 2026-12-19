@@ -461,7 +461,7 @@
  "gameMods.step.originals": "Lecture des fichiers d’origine du jeu…",
  "gameMods.step.building": "Préparation des modifications…",
  "gameMods.step.writing": "Écriture des fichiers modifiés…",
- "gameMods.step.copying": "Copie sur l’émulateur…",
+ "gameMods.step.copying": "Copie sur l’appareil…",
  "gameMods.step.restoring": "Remise des fichiers d’origine…",
  "gameMods.step.working": "En cours…",
  "gameMods.boosters.title": "Ouvertures géantes",
@@ -484,12 +484,12 @@
  "gameMods.autoBattle.description": "Laissez l’IA jouer vos matchs, même en classé.",
  "gameMods.cancel": "Annuler",
  "gameMods.device.modified": "Jeu modifié",
- "gameMods.device.none": "Aucun émulateur sélectionné",
+ "gameMods.device.none": "Aucun appareil sélectionné",
  "gameMods.bar.one": "1 changement pour {device}",
  "gameMods.bar.many": "{count} changements pour {device}",
  "gameMods.bar.pending": "Changements pas encore installés sur {device}",
  "gameMods.bar.note": "Ils s’appliquent au prochain lancement du jeu.",
- "gameMods.intro": "Ces mods changent le jeu de l’émulateur choisi en haut. Ils sont actifs en mode local. Cochez « Aussi en ligne » pour garder un mod sur les serveurs officiels.",
+ "gameMods.intro": "Ces mods changent le jeu de l’appareil choisi en haut. Ils sont actifs en mode local. Cochez « Aussi en ligne » pour garder un mod sur les serveurs officiels.",
  "gameMods.online": "Aussi en ligne",
  "gameMods.onlineHint": "Le mod reste actif sur les serveurs officiels (pas de risque).",
  "versus.title": "Versus",
@@ -572,5 +572,5 @@
  "gameUpdate.retry": "Réessayer",
  "gameUpdate.starting": "Démarrage…",
  "gameUpdate.later": "Plus tard",
- "gameMods.needsUpdate": "Mettez d'abord à jour les données du jeu : le jeu de cet émulateur utilise d'autres données que celles préparées."
+ "gameMods.needsUpdate": "Mettez d'abord à jour les données du jeu : le jeu de cet appareil utilise d'autres données que celles préparées."
 }

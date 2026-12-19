@@ -56,11 +56,26 @@ func shell(ctx context.Context, runner android.Runner, source android.Source, co
 	return string(out), err
 }
 
+// attempts is how many times a copy is tried: over Wi-Fi an adb command
+// can fail once (exit 255, no output) and pass when sent again.
+const attempts = 3
+
 // push copies a file to the game's files folder (relative path). The game
-// folder is usually writable by ADB; otherwise the file goes through a
-// temporary file copied as root. Either way the file is replaced, not
-// rewritten, so a running game keeps reading the one it opened.
+// folder is usually writable by ADB; otherwise (a real phone: adb cannot
+// chown files in Android/data) the file goes through a temporary file
+// copied as root. Either way the file is replaced, not rewritten, so a
+// running game keeps reading the one it opened.
 func push(ctx context.Context, runner android.Runner, source android.Source, local, relative string) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = pushOnce(ctx, runner, source, local, relative); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func pushOnce(ctx context.Context, runner android.Runner, source android.Source, local, relative string) error {
 	target := path.Join(source.Root, relative)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -69,14 +84,87 @@ func push(ctx context.Context, runner android.Runner, source android.Source, loc
 	}
 	temporary := "/data/local/tmp/ptcgp-gamemods-" + strconv.Itoa(os.Getpid()) + ".tmp"
 	if out, err := runner.Run(ctx, "adb", "-s", source.Serial, "push", local, temporary); err != nil {
-		return fmt.Errorf("copy %s to the device: %w (%s)", relative, err, out)
+		return fmt.Errorf("copy %s to the device: %w (%s)", relative, err, strings.TrimSpace(string(out)))
 	}
 	partial := target + ".partial"
-	command := "mkdir -p " + android.ShellQuote(path.Dir(target)) + " && cp " + android.ShellQuote(temporary) + " " + android.ShellQuote(partial) + " && chmod 666 " + android.ShellQuote(partial) + " && mv -f " + android.ShellQuote(partial) + " " + android.ShellQuote(target) + "; rm -f " + android.ShellQuote(temporary)
+	command := "mkdir -p " + android.ShellQuote(path.Dir(target)) + " && cp " + android.ShellQuote(temporary) + " " + android.ShellQuote(partial) + " && chmod 666 " + android.ShellQuote(partial) + " && mv -f " + android.ShellQuote(partial) + " " + android.ShellQuote(target) + "; r=$?; rm -f " + android.ShellQuote(temporary) + "; exit $r"
 	if out, err := shell(ctx, runner, source, command); err != nil {
-		return fmt.Errorf("copy %s to the device: %w (%s)", relative, err, out)
+		return fmt.Errorf("copy %s to the device: %w (%s)", relative, err, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// transfer is a local file and where it goes in the game's files folder.
+type transfer struct{ local, relative string }
+
+// pushAll copies many files to the game's files folder in one adb push and
+// one shell command, whatever their number: file by file, a build takes
+// thousands of adb commands, too slow over Wi-Fi and too fragile (one
+// failed command stops the install). The files are gathered in a folder on
+// the PC, pushed to a temporary folder of the device, then each one is
+// replaced (not rewritten) in the game folder.
+func pushAll(ctx context.Context, runner android.Runner, source android.Source, files []transfer) error {
+	switch len(files) {
+	case 0:
+		return nil
+	case 1:
+		return push(ctx, runner, source, files[0].local, files[0].relative)
+	}
+	staging, err := os.MkdirTemp("", "ptcgp-gamemods-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	for _, f := range files {
+		if err := stage(f.local, filepath.Join(staging, filepath.FromSlash(f.relative))); err != nil {
+			return fmt.Errorf("prepare %s for the device: %w", f.relative, err)
+		}
+	}
+	for i := 0; i < attempts; i++ {
+		if err = pushAllOnce(ctx, runner, source, staging, len(files)); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func pushAllOnce(ctx context.Context, runner android.Runner, source android.Source, staging string, count int) error {
+	remote := "/data/local/tmp/ptcgp-gamemods-" + strconv.Itoa(os.Getpid()) + ".stage"
+	// adb push copies a folder as the remote path only when that path does
+	// not exist yet (otherwise inside it).
+	if out, err := shell(ctx, runner, source, "rm -rf "+android.ShellQuote(remote)); err != nil {
+		return fmt.Errorf("prepare the copy to the device: %w (%s)", err, strings.TrimSpace(out))
+	}
+	pushCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	out, err := runner.Run(pushCtx, "adb", "-s", source.Serial, "push", staging, remote)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("copy %d game files to the device: %w (%s)", count, err, strings.TrimSpace(string(out)))
+	}
+	script := "cd " + android.ShellQuote(remote) + ` && find . -type f | while read f; do t=` + android.ShellQuote(source.Root) + `/"${f#./}"; mkdir -p "${t%/*}" && cp "$f" "$t.partial" && chmod 666 "$t.partial" && mv -f "$t.partial" "$t" || { echo "failed: $t"; exit 1; }; done; r=$?; cd /; rm -rf ` + android.ShellQuote(remote) + "; exit $r"
+	moveCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	text, err := shell(moveCtx, runner, source, script)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("place %d game files on the device: %w (%s)", count, err, strings.TrimSpace(text))
+	}
+	return nil
+}
+
+// stage puts a file in the staging folder: a hard link when possible (no
+// copy of a 70 MB build), a copy otherwise.
+func stage(local, staged string) error {
+	if err := os.MkdirAll(filepath.Dir(staged), 0o700); err != nil {
+		return err
+	}
+	if os.Link(local, staged) == nil {
+		return nil
+	}
+	data, err := os.ReadFile(local)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(staged, data, 0o600)
 }
 
 // maxCommand bounds one adb shell command line: a build can list hundreds of
@@ -198,10 +286,12 @@ func (s *Store) install(ctx context.Context, runner android.Runner, source andro
 	if err != nil {
 		return fmt.Errorf("check the modified game files on %s: %w", source.Serial, err)
 	}
+	var copies []transfer
 	for _, f := range left {
-		if err := push(ctx, runner, source, local(f), placed(m, f)); err != nil {
-			return err
-		}
+		copies = append(copies, transfer{local(f), placed(m, f)})
+	}
+	if err := pushAll(ctx, runner, source, copies); err != nil {
+		return err
 	}
 	// Recorded before the indexes change, so that leaving Local restores the
 	// original game even when this copy fails halfway.
@@ -244,10 +334,12 @@ func (s *Store) restore(ctx context.Context, runner android.Runner, cfg configur
 		if checkErr != nil {
 			return fmt.Errorf("check the original game files on %s: %w", source.Serial, checkErr)
 		}
+		var copies []transfer
 		for _, f := range gone {
-			if err := push(ctx, runner, source, original(f), f); err != nil {
-				return err
-			}
+			copies = append(copies, transfer{original(f), f})
+		}
+		if err := pushAll(ctx, runner, source, copies); err != nil {
+			return err
 		}
 	}
 	for _, f := range indexes {

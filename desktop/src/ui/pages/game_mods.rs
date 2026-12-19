@@ -425,7 +425,7 @@ impl Render for GameModsPage {
         let progress = self.running.map(|action| {
             let text = self.step.clone().unwrap_or_else(|| t(if action == Action::Apply { "gameMods.applying" } else { "gameMods.restoring" }));
             div().flex().items_center().gap(px(10.)).p(px(12.)).rounded(px(8.)).bg(p.surface_soft).text_size(px(13.))
-                .child(icon("loader-circle", 16., p.muted)).child(text)
+                .child(kit::spinner(16., p.muted)).child(text)
         });
         let cards: Vec<Div> = self.status.catalog.clone().iter().filter_map(|d| match d.id.as_str() {
             "boosters" => Some(self.boosters_card(&p, cx)),
