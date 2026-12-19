@@ -1,13 +1,16 @@
 //! Where the module joins the game.
 //!
-//! - The battle presentation constructor gets a short detour at its entry so
-//!   that versus battles get `AutoBattleAvailability.Available`, as solo
-//!   battles do. It is the only code patch: its first four instructions are
-//!   moved to a trampoline, after checking that none depends on its address.
+//! - The battle services' `PresentationSpecification` getters give versus
+//!   battles `AutoBattleAvailability.Available`, as solo battles have (the
+//!   game builds versus ones with `Unavailable`).
 //! - `BattleActivity`'s `IAutoBattleActionRequester.DetermineActionAsync`
 //!   (the Auto button asking for a move) and `GameProcessFacade`'s
 //!   `IActionDispatcher` methods are replaced in their classes' method
 //!   tables, which are data.
+//!
+//! Every hook is a method table entry: the game's code is never changed (on a
+//! real phone, a changed code page makes the game crash a few seconds later,
+//! whatever the change).
 //!
 //! The stubs leave no frame of their own when they hand over to the game's
 //! original code (they branch, they do not call), so a managed exception
@@ -35,7 +38,9 @@ static mut PLAYABLE: usize = 0;
 static mut ORIGINAL_DETERMINE: usize = 0;
 static mut SPEC_MODES: [i32; 3] = [-1, -1, -1];
 static mut SPEC_AVAILABLE: i32 = 0;
-static mut SPEC_TRAMPOLINE: usize = 0;
+/// Field offsets: each service's specification, then the specification's
+/// mode and availability.
+static mut SPEC_FIELDS: [usize; 4] = [0; 4];
 
 const EXPECTED_CAPACITY: usize = 1024;
 
@@ -76,7 +81,6 @@ extern "C" {
     fn ptcgp_auto_hint_stub();
     fn ptcgp_auto_validate_stub();
     fn ptcgp_auto_determine_stub();
-    fn ptcgp_auto_spec_stub();
 }
 
 global_asm!(
@@ -140,28 +144,6 @@ global_asm!(
     "adrp x16, {original_determine}",
     "ldr x16, [x16, :lo12:{original_determine}]",
     "br x16",
-    "",
-    ".hidden ptcgp_auto_spec_stub",
-    ".globl ptcgp_auto_spec_stub",
-    "ptcgp_auto_spec_stub:",
-    "adrp x16, {modes}",
-    "add x16, x16, :lo12:{modes}",
-    "ldr w17, [x16]",
-    "cmp w3, w17",
-    "b.eq 40f",
-    "ldr w17, [x16, #4]",
-    "cmp w3, w17",
-    "b.eq 40f",
-    "ldr w17, [x16, #8]",
-    "cmp w3, w17",
-    "b.ne 41f",
-    "40:",
-    "adrp x16, {available}",
-    "ldr w5, [x16, :lo12:{available}]",
-    "41:",
-    "adrp x16, {trampoline}",
-    "ldr x16, [x16, :lo12:{trampoline}]",
-    "br x16",
     flag = sym OVERRIDE_ON,
     expected = sym expected_handler,
     original_expected = sym ORIGINAL_EXPECTED,
@@ -172,10 +154,32 @@ global_asm!(
     should_handle = sym should_handle,
     determine = sym determine_handler,
     original_determine = sym ORIGINAL_DETERMINE,
-    modes = sym SPEC_MODES,
-    available = sym SPEC_AVAILABLE,
-    trampoline = sym SPEC_TRAMPOLINE,
 );
+
+/// A versus battle's specification, with the Auto button available. The
+/// specification is shared by everything in the battle that reads it, and
+/// the battle reads it through this getter once set up: changing it there
+/// is enough. Reads and writes memory only: no managed call.
+unsafe fn available_spec(service: Ptr, field: usize) -> Ptr {
+    let spec: Ptr = il2cpp::read(service, field);
+    if spec.is_null() {
+        return spec;
+    }
+    let [_, _, mode, availability] = *addr_of_mut!(SPEC_FIELDS);
+    let mode: i32 = il2cpp::read(spec, mode);
+    if (*addr_of_mut!(SPEC_MODES)).contains(&mode) {
+        *((spec as usize + availability) as *mut i32) = *addr_of_mut!(SPEC_AVAILABLE);
+    }
+    spec
+}
+
+unsafe extern "C" fn versus_spec(service: Ptr, _method: Ptr) -> Ptr {
+    available_spec(service, (*addr_of_mut!(SPEC_FIELDS))[0])
+}
+
+unsafe extern "C" fn shared_spec(service: Ptr, _method: Ptr) -> Ptr {
+    available_spec(service, (*addr_of_mut!(SPEC_FIELDS))[1])
+}
 
 /// `GetExpectedAction` during an override: the expected action built from
 /// what the server sent (returned through x8, moved to `out`).
@@ -222,6 +226,8 @@ unsafe extern "C" fn determine_handler(activity: Ptr, _token: Ptr, _method: Ptr,
             }
         }
         s.busy = false;
+    } else {
+        info!("Auto asked again {} ms after the last move{}", now - s.last_request, if s.busy { ", while busy" } else { "" });
     }
     core::ptr::write_bytes(out, 0, s.unitask_size);
 }
@@ -274,6 +280,7 @@ pub fn install() {
     unsafe {
         *addr_of_mut!(SPEC_MODES) = api.versus_modes;
         *addr_of_mut!(SPEC_AVAILABLE) = api.available;
+        *addr_of_mut!(SPEC_FIELDS) = [api.spec_getters[0].2, api.spec_getters[1].2, api.spec_mode, api.spec_availability];
     }
     let slots = [
         (api.activity, api.determine_async, ptcgp_auto_determine_stub as *const () as usize, addr_of_mut!(ORIGINAL_DETERMINE)),
@@ -303,11 +310,19 @@ pub fn install() {
             }
         }
     }
-    if let Err(e) = patch::patch_entry(api.spec_ctor, ptcgp_auto_spec_stub as *const () as usize, addr_of_mut!(SPEC_TRAMPOLINE)) {
-        error!("versus auto-battle unavailable: {}", e);
-        return;
+    // Last, so the button appears only once it gets answers. The getters'
+    // original code is not needed: they only read the field.
+    let mut unused = [0usize; 2];
+    for (index, (klass, method, _)) in api.spec_getters.into_iter().enumerate() {
+        let stub = if index == 0 { versus_spec as *const () as usize } else { shared_spec as *const () as usize };
+        if let Err(e) = patch::patch_slot(klass, method, stub, &mut unused[index]) {
+            error!("versus auto-battle unavailable: {}", e);
+            return;
+        }
     }
     let types = schema.len();
-    s.auto = Some(Auto::new(api, schema));
+    let mut auto = Auto::new(api, schema);
+    auto.preload();
+    s.auto = Some(auto);
     info!("versus auto-battle ready in {} ms ({} battle messages)", sys::now_ms() - started, types);
 }

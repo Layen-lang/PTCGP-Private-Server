@@ -171,7 +171,11 @@ pub struct Api {
     pub create_hint: Method,
     pub validate: Method,
     pub playable: Method,
-    pub spec_ctor: Method,
+    /// The battle services' `PresentationSpecification` getters: versus
+    /// (`BattlePvPRootActivity`'s) and shared (solo, rank match PvE).
+    pub spec_getters: [(Ptr, Method, usize); 2],
+    pub spec_mode: usize,
+    pub spec_availability: usize,
     pub versus_modes: [i32; 3],
     pub available: i32,
 }
@@ -242,10 +246,11 @@ impl Api {
         }
         let expected_ctor = find_method(expected, ".ctor", 4, |m| il2cpp::param_type_name(m, 2).starts_with("System.Collections.Generic.IReadOnlyList"))
             .ok_or("missing LocalExpectedAction constructor")?;
-        let spec_ctor = find_method(spec, ".ctor", 8, |m| {
-            il2cpp::param_type_name(m, 2).ends_with("BattleMode") && il2cpp::param_type_name(m, 4).ends_with("AutoBattleAvailability")
-        })
-        .ok_or("missing BattlePresentationSpecification constructor")?;
+        let mut spec_getters = Vec::new();
+        for name in ["Lettuce.Presentation.BattlePvP.BattlePvPRootActivity/RequiredService", "Lettuce.Infrastructure.BattleEngineIntegration.RequiredService"] {
+            let service = class(name)?;
+            spec_getters.push((service, method(service, "get_PresentationSpecification", &[])?, field(service, "PresentationSpecification")?));
+        }
         let get_expected = il2cpp::method_ending(facade, "IActionDispatcher.GetExpectedAction", 1).ok_or("missing GetExpectedAction")?;
         let model_path = method(paths, "get_Battle", &[])?;
         let path_class = il2cpp::return_class(model_path);
@@ -315,7 +320,9 @@ impl Api {
             create_hint: il2cpp::method_ending(facade, "IActionDispatcher.CreateHint", 3).ok_or("missing CreateHint")?,
             validate: il2cpp::method_ending(facade, "IActionValidator.Validate", 2).ok_or("missing Validate")?,
             playable: method(class("Lettuce.BattleEngine.ActionValidationResult")?, "Playable", &[])?,
-            spec_ctor,
+            spec_getters: [spec_getters[0], spec_getters[1]],
+            spec_mode: field(spec, "BattleMode")?,
+            spec_availability: field(spec, "AutoBattleAvailability")?,
             versus_modes: [enum_value(mode, "CasualPvP")?, enum_value(mode, "RankMatchPvE")?, enum_value(mode, "RankMatchPvP")?],
             available: enum_value(availability, "Available")?,
         })
@@ -408,6 +415,8 @@ pub struct Auto {
     ai: Option<Ai>,
     battle: Ptr,
     played: BTreeSet<u64>,
+    /// The last request left alone, and why: logged once each.
+    skipped: (u64, &'static str),
     studied: u32,
     seed: u64,
 }
@@ -423,7 +432,7 @@ pub struct Override {
 
 impl Auto {
     pub fn new(api: Api, schema: Schema) -> Auto {
-        Auto { api, schema, model: null_mut(), session: null_mut(), ai: None, battle: null_mut(), played: BTreeSet::new(), studied: 0, seed: sys::now_ms() as u64 }
+        Auto { api, schema, model: null_mut(), session: null_mut(), ai: None, battle: null_mut(), played: BTreeSet::new(), skipped: (u64::MAX, ""), studied: 0, seed: sys::now_ms() as u64 }
     }
 
     fn f(&self, kind: &str, name: &str) -> Result<u32> {
@@ -448,6 +457,7 @@ impl Auto {
         let client: Ptr = read(presenter, api.presenter_client);
         let state = il2cpp::invoke(api.client_game_state, client, &mut [])?;
         if state.is_null() {
+            self.skip(0, "no game state yet");
             return Ok(());
         }
         let state_class = il2cpp::object_class(state);
@@ -484,6 +494,14 @@ impl Auto {
             types.extend(pb::varints(&ea, expected_types).iter().map(|t| *t as i32));
         }
         if viewer == 0 || !mine || self.played.contains(&req_id) {
+            let why = if viewer == 0 {
+                "the player is not in the match"
+            } else if !mine {
+                "the move expected is the opponent's"
+            } else {
+                "already played"
+            };
+            self.skip(req_id, why);
             return Ok(());
         }
         let started = sys::now_ms();
@@ -603,6 +621,15 @@ impl Auto {
         })();
         il2cpp::unpin(context_pin);
         result.map_err(|e| alloc::format!("request {} (types {:?}, {} guessed cards): {}", req_id, types, invented, e))
+    }
+
+    /// Notes, once, that the Auto button asked while there was no move of
+    /// the player's to play: a battle that stops playing shows why.
+    fn skip(&mut self, req_id: u64, why: &'static str) {
+        if self.skipped != (req_id, why) {
+            self.skipped = (req_id, why);
+            info!("request {}: nothing to play ({})", req_id, why);
+        }
     }
 
     fn decide(&self, context: Ptr, viewer: i32, list: Ptr) -> Result<Ptr> {
@@ -874,6 +901,19 @@ impl Auto {
             pins,
         });
         Ok(())
+    }
+
+    /// Reads the battle AI model while the game's service locator is set:
+    /// the game can leave it empty for the rest of the session after
+    /// restarting its services (seen on a real phone at every start), and
+    /// battles only need the model it gives access to. When the model is not
+    /// readable yet, the first move reads it, as before.
+    pub fn preload(&mut self) {
+        let started = sys::now_ms();
+        match self.load_model() {
+            Ok(()) => info!("battle AI model kept in {} ms", sys::now_ms() - started),
+            Err(e) => info!("battle AI model not read at start ({}); the first move reads it", e),
+        }
     }
 
     /// The game's battle AI model, read like the solo battles read it.
