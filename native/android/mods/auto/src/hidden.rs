@@ -8,6 +8,11 @@
 //! then from copies of that player's visible cards. Hidden random states and
 //! effect bookkeeping get neutral values. Nothing reads the real hidden
 //! cards: they are not in the player's view.
+//!
+//! The view keeps no memory: the opponent's hand is only a count. What a
+//! player who follows the battle knows is kept apart (`Knowledge`, learnt
+//! from one state of the view to the next): a card seen going into the hand
+//! is guessed there, a card seen going back into the deck is not.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -59,16 +64,189 @@ impl Picker {
     }
 }
 
+/// What following the battle told the viewer about the cards it cannot
+/// see, by owner and master card id.
+#[derive(Clone, Default)]
+pub struct Knowledge {
+    /// Cards seen going into the hand, not seen since.
+    in_hand: BTreeMap<u64, Vec<String>>,
+    /// Cards seen going back into the deck, not seen since.
+    in_deck: BTreeMap<u64, Vec<String>>,
+    /// Cards seen leaving view together, of which `.2` went to the hand and
+    /// the others to the deck (a card picked among revealed ones).
+    groups: Vec<(u64, Vec<String>, usize)>,
+}
+
+/// One state of the player's view, for `Knowledge::learn`: by player, the
+/// hand and deck counts, the master ids of the cards in view and of the
+/// hand cards shown by an effect.
+pub struct Snapshot {
+    players: BTreeMap<u64, Zones>,
+}
+
+struct Zones {
+    hand: u64,
+    library: u64,
+    visible: Vec<String>,
+    hand_shown: Vec<String>,
+}
+
+/// The state of the player's view `hidden`.
+pub fn snapshot(s: &Schema, hidden: &[u8]) -> Result<Snapshot> {
+    let hg = parse(hidden)?;
+    let store_buf = get(&hg, s.number("HiddenGame", "store")?).ok_or("no store")?.data.clone();
+    let mut reader = HiddenToGame::new(s, Picker::new(1));
+    let mut visible = Vec::new();
+    reader.collect(&store_buf, "HiddenStore", &mut visible)?;
+    reader.collect_revealed(&store_buf, "HiddenStore")?;
+    let store = parse(&store_buf)?;
+    let players = sub(&store, s.number("HiddenStore", "players")?);
+    let mut out = BTreeMap::new();
+    for name in ["player1", "player2"] {
+        let Some(pf) = get(&players, s.number("HiddenPlayers", name)?) else { continue };
+        let pl = parse(&pf.data)?;
+        let pid = num(&sub(&pl, s.number("HiddenPlayer", "id")?), 1);
+        let hand = num(&sub(&pl, s.number("HiddenPlayer", "hand")?), s.number("HiddenHand", "count")?);
+        let library = num(&sub(&pl, s.number("HiddenPlayer", "library")?), s.number("HiddenLibrary", "count")?);
+        let mut seen: Vec<String> = visible.iter().filter(|c| c.controller == pid).map(|c| c.master.clone()).collect();
+        seen.sort();
+        let mut hand_shown = Vec::new();
+        for (_, data) in reader.revealed.get(&pid).cloned().unwrap_or_default() {
+            hand_shown.push(reader.read_card(&parse(&data)?)?.master);
+        }
+        hand_shown.sort();
+        out.insert(pid, Zones { hand, library, visible: seen, hand_shown });
+    }
+    Ok(Snapshot { players: out })
+}
+
+/// The cards of `a` not in `b`, as multisets.
+fn minus(a: &[String], b: &[String]) -> Vec<String> {
+    let mut rest = b.to_vec();
+    let mut out = Vec::new();
+    for x in a {
+        match rest.iter().position(|y| y == x) {
+            Some(i) => {
+                rest.swap_remove(i);
+            }
+            None => out.push(x.clone()),
+        }
+    }
+    out
+}
+
+fn take(list: Option<&mut Vec<String>>, master: &str) -> bool {
+    match list.and_then(|l| l.iter().position(|m| m == master).map(|i| (l, i))) {
+        Some((l, i)) => {
+            l.swap_remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+impl Knowledge {
+    /// What changed from `a` to `b` for the players other than `viewer`,
+    /// as a player watching the battle sees it; one note per thing learnt.
+    pub fn learn(&mut self, a: &Snapshot, b: &Snapshot, viewer: u64) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (pid, zb) in &b.players {
+            if *pid == viewer {
+                continue;
+            }
+            let Some(za) = a.players.get(pid) else { continue };
+            let dh = zb.hand as i64 - za.hand as i64;
+            let dl = zb.library as i64 - za.library as i64;
+            // Cards in view again are no longer hidden.
+            for m in minus(&zb.visible, &za.visible) {
+                if take(self.in_hand.get_mut(pid), &m) || take(self.in_deck.get_mut(pid), &m) {
+                    continue;
+                }
+                if let Some(g) = self.groups.iter_mut().find(|g| g.0 == *pid && g.1.contains(&m)) {
+                    take(Some(&mut g.1), &m);
+                    // From the hand when the hand shrank.
+                    if dh < 0 && g.2 > 0 {
+                        g.2 -= 1;
+                    }
+                    g.2 = g.2.min(g.1.len());
+                }
+            }
+            self.groups.retain(|g| !g.1.is_empty());
+            // Hidden cards went from the hand into the deck (the hand shrinks
+            // while the deck grows, whatever the effect): which ones is not
+            // shown, so what was known of the hand no longer holds. A hand
+            // only briefly smaller (a card being played) leaves the deck as
+            // it was and changes nothing.
+            let known = self.in_hand.get(pid).map_or(0, |v| v.len()) + self.groups.iter().filter(|g| g.0 == *pid).count();
+            if known > 0 && dh < 0 && dl > 0 {
+                self.in_hand.remove(pid);
+                self.groups.retain(|g| g.0 != *pid);
+                notes.push(alloc::format!("player {}: hand cards went into the deck (hand {} -> {}, deck {} -> {}): what was known of the hand is forgotten", pid, za.hand, zb.hand, za.library, zb.library));
+            }
+            // Cards that left view.
+            let gone = minus(&za.visible, &zb.visible);
+            if gone.is_empty() {
+                continue;
+            }
+            let (mut shown, mut rest) = (Vec::new(), Vec::new());
+            let mut was_shown = za.hand_shown.clone();
+            for m in gone {
+                if take(Some(&mut was_shown), &m) {
+                    shown.push(m);
+                } else {
+                    rest.push(m);
+                }
+            }
+            if !shown.is_empty() {
+                // Hand cards an effect showed: still in the hand unless the
+                // hand went back into the deck.
+                if dh < 0 && dl > 0 {
+                    notes.push(alloc::format!("player {}: shown hand cards may have gone into the deck, not kept: {}", pid, shown.join(", ")));
+                } else {
+                    notes.push(alloc::format!("player {}: shown hand cards stay in the hand: {}", pid, shown.join(", ")));
+                    self.in_hand.entry(*pid).or_default().extend(shown);
+                }
+            }
+            if rest.is_empty() {
+                continue;
+            }
+            let to_hand = (dh.max(0) as usize).min(rest.len());
+            if to_hand == rest.len() {
+                notes.push(alloc::format!("player {}: seen going into the hand: {}", pid, rest.join(", ")));
+                self.in_hand.entry(*pid).or_default().extend(rest);
+            } else if to_hand > 0 {
+                notes.push(alloc::format!("player {}: {} of these went into the hand, the others into the deck: {}", pid, to_hand, rest.join(", ")));
+                self.groups.push((*pid, rest, to_hand));
+            } else if dl > 0 {
+                notes.push(alloc::format!("player {}: seen going into the deck: {}", pid, rest.join(", ")));
+                self.in_deck.entry(*pid).or_default().extend(rest);
+            } else {
+                notes.push(alloc::format!("player {}: left view, place unknown (hand {} -> {}, deck {} -> {}): {}", pid, za.hand, zb.hand, za.library, zb.library, rest.join(", ")));
+            }
+        }
+        notes
+    }
+}
+
 pub struct HiddenToGame<'s> {
     s: &'s Schema,
     picker: Picker,
     next_id: u64,
     pub invented: u32,
+    /// Hand cards placed from what was seen during the battle.
+    pub placed: u32,
+    knowledge: Knowledge,
     seen: BTreeMap<u64, Vec<Card>>,
     deck_cards: BTreeMap<u64, Vec<String>>,
     remaining: BTreeMap<u64, Vec<String>>,
     unseen: BTreeMap<u64, Vec<(u64, String)>>,
     control: BTreeMap<u64, Vec<(u64, String)>>,
+    /// Cards chosen for the face-down cards on the field, before any other
+    /// guess: the hand and the library could otherwise take every Pokémon.
+    face_down_cards: BTreeMap<u64, Vec<Vec<Field>>>,
+    /// Hand cards revealed to the viewer (an opponent's hand shown by an
+    /// effect), by owner: they are in that hand, not guessed.
+    revealed: BTreeMap<u64, Vec<(u64, Vec<u8>)>>,
     owner: u64,
     in_store: bool,
 }
@@ -80,14 +258,24 @@ impl<'s> HiddenToGame<'s> {
             picker,
             next_id: 900_000,
             invented: 0,
+            placed: 0,
+            knowledge: Knowledge::default(),
             seen: BTreeMap::new(),
             deck_cards: BTreeMap::new(),
             remaining: BTreeMap::new(),
             unseen: BTreeMap::new(),
             control: BTreeMap::new(),
+            face_down_cards: BTreeMap::new(),
+            revealed: BTreeMap::new(),
             owner: 0,
             in_store: false,
         }
+    }
+
+    /// Guesses with what following the battle told the viewer.
+    pub fn with_knowledge(mut self, knowledge: Knowledge) -> Self {
+        self.knowledge = knowledge;
+        self
     }
 
     fn f(&self, kind: &str, name: &str) -> Result<u32> {
@@ -294,15 +482,69 @@ impl<'s> HiddenToGame<'s> {
     fn hand(&mut self, h: &[Field], owner: u64) -> Result<Vec<Field>> {
         let public: Vec<Field> = all(h, self.f("HiddenHand", "public_cards")?).cloned().collect();
         let mut cards = Vec::new();
+        let mut ids = BTreeSet::new();
         for x in &public {
-            cards.push(encode(&self.walk(&x.data, "Card")?));
+            let card = self.walk(&x.data, "Card")?;
+            ids.insert(self.read_card(&card)?.id);
+            cards.push(encode(&card));
+        }
+        for (id, data) in self.revealed.get(&owner).cloned().unwrap_or_default() {
+            if ids.insert(id) {
+                cards.push(encode(&self.walk(&data, "Card")?));
+            }
         }
         let count = num(h, self.f("HiddenHand", "count")?);
-        for c in self.guess(owner, count.saturating_sub(public.len() as u64))? {
+        let need = count.saturating_sub(cards.len() as u64) as usize;
+        for c in self.pick_hand(owner, need)? {
             cards.push(encode(&c));
         }
         let n = self.f("Hand", "cards")?;
         Ok(cards.into_iter().map(|v| bytes(n, v)).collect())
+    }
+
+    /// The hidden cards of a hand: those seen going into it first, then
+    /// at random among the others, the cards seen going back into the deck
+    /// last.
+    fn pick_hand(&mut self, owner: u64, need: usize) -> Result<Vec<Vec<Field>>> {
+        let mut out = Vec::new();
+        let mut wanted: Vec<String> = self.knowledge.in_hand.get(&owner).cloned().unwrap_or_default();
+        let mut barred: Vec<String> = self.knowledge.in_deck.get(&owner).cloned().unwrap_or_default();
+        for (o, masters, to_hand) in self.knowledge.groups.clone() {
+            if o != owner {
+                continue;
+            }
+            let mut group = masters;
+            for _ in 0..to_hand.min(group.len()) {
+                let i = self.picker.pick(group.len());
+                wanted.push(group.remove(i));
+            }
+            barred.extend(group);
+        }
+        for m in wanted {
+            if out.len() >= need {
+                break;
+            }
+            let Some(list) = self.unseen.get_mut(&owner) else { break };
+            if let Some(i) = list.iter().position(|(_, master)| *master == m) {
+                let (id, master) = list.remove(i);
+                out.push(self.card_fields(id, owner, &master)?);
+                self.placed += 1;
+            }
+        }
+        while out.len() < need {
+            let Some(list) = self.unseen.get(&owner) else { break };
+            let mut left_barred = barred.clone();
+            let allowed: Vec<usize> = (0..list.len()).filter(|i| !take(Some(&mut left_barred), &list[*i].1)).collect();
+            if allowed.is_empty() {
+                break;
+            }
+            let i = allowed[self.picker.pick(allowed.len())];
+            let (id, master) = self.unseen.get_mut(&owner).unwrap().remove(i);
+            out.push(self.card_fields(id, owner, &master)?);
+        }
+        let rest = need - out.len();
+        out.extend(self.guess(owner, rest as u64)?);
+        Ok(out)
     }
 
     fn library(&mut self, h: &[Field], owner: u64) -> Result<Vec<Field>> {
@@ -321,10 +563,76 @@ impl<'s> HiddenToGame<'s> {
             }
         }
         if num(h, self.f(t, "has_face_down_card")?) != 0 {
-            let card = self.guess_where(owner, 1, is_pokemon)?.remove(0);
+            let reserved = self.face_down_cards.get_mut(&owner).and_then(|v| v.pop());
+            let card = match reserved {
+                Some(card) => card,
+                None => self.guess_where(owner, 1, is_pokemon)?.remove(0),
+            };
             return Ok(vec![msg(target, &card)]);
         }
         Ok(Vec::new())
+    }
+
+    /// After `convert`: the ids of the hand cards revealed to the viewer,
+    /// by owner.
+    pub fn revealed_ids(&self) -> BTreeMap<u64, Vec<u64>> {
+        self.revealed.iter().map(|(owner, cards)| (*owner, cards.iter().map(|(id, _)| *id).collect())).collect()
+    }
+
+    /// The hand cards an effect revealed to the viewer, by owner.
+    fn collect_revealed(&mut self, buf: &[u8], kind: &str) -> Result<()> {
+        let Some(fs) = self.s.fields(kind).map(|f| f.to_vec()) else { return Ok(()) };
+        let Ok(fields) = parse(buf) else { return Ok(()) };
+        if kind == "HiddenHandRevealment" {
+            let Some(public) = get(&fields, self.f(kind, "public")?) else { return Ok(()) };
+            for c in all(&parse(&public.data)?, self.f("EmbodiedHandRevealment", "cards")?) {
+                let card = self.read_card(&parse(&c.data)?)?;
+                if !card.master.is_empty() {
+                    self.revealed.entry(card.controller).or_default().push((card.id, c.data.clone()));
+                }
+            }
+            return Ok(());
+        }
+        for fld in &fields {
+            if let Some(d) = fs.iter().find(|d| d.number == fld.n) {
+                if d.message && fld.wt == 2 {
+                    self.collect_revealed(&fld.data, &d.type_name)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The face-down cards of each player's field the viewer cannot see.
+    fn count_face_down(&self, buf: &[u8], kind: &str, owner: u64, into: &mut BTreeMap<u64, u64>) -> Result<()> {
+        let Some(fs) = self.s.fields(kind) else { return Ok(()) };
+        let Ok(fields) = parse(buf) else { return Ok(()) };
+        let mut owner = owner;
+        let id_name = match kind {
+            "HiddenPlayer" => Some("id"),
+            "HiddenPlayerField" => Some("owner_id"),
+            "HiddenActiveField" | "HiddenBenchField" => Some("owner"),
+            _ => None,
+        };
+        if let Some(id_name) = id_name {
+            if let Some(idf) = get(&fields, self.f(kind, id_name)?) {
+                owner = num(&parse(&idf.data)?, 1);
+            }
+        }
+        if kind == "HiddenFaceDownCard" {
+            if num(&fields, self.f(kind, "has_face_down_card")?) != 0 && num(&fields, self.f(kind, "has_public")?) == 0 {
+                *into.entry(owner).or_default() += 1;
+            }
+            return Ok(());
+        }
+        for fld in &fields {
+            if let Some(d) = fs.iter().find(|d| d.number == fld.n) {
+                if d.message && fld.wt == 2 {
+                    self.count_face_down(&fld.data, &d.type_name, owner, into)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every visible card of a tree.
@@ -389,6 +697,14 @@ impl<'s> HiddenToGame<'s> {
                 self.remaining.insert(pid, rest);
             }
             players.push((fld, pid, deck));
+        }
+        self.collect_revealed(&store_buf, "HiddenStore")?;
+        // Face-down cards on the field are Pokémon: chosen first.
+        let mut face_down = BTreeMap::new();
+        self.count_face_down(&store_buf, "HiddenStore", 0, &mut face_down)?;
+        for (owner, count) in face_down {
+            let cards = self.guess_where(owner, count, is_pokemon)?;
+            self.face_down_cards.insert(owner, cards);
         }
         // 3. Origin rewrite: hidden decks get guessed cards.
         let mut new_match = Vec::new();

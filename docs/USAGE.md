@@ -149,7 +149,7 @@ the window. Each emulator keeps its own choices.
 | --- | --- |
 | **Giant openings** | Opens more than 10 packs at once (the game's limit) and sets the cards per pack. Pack Studio then offers these counts. |
 | **Dark mode** | Dark interface colors. |
-| **Versus auto battle** | The Auto button also works in versus battles: the game's own AI plays from what you see, never from the opponent's hidden cards. |
+| **Versus auto battle** | The Auto button also works in versus battles: the game's own Auto AI plays as in solo battles, from what you see and what you saw during the battle, never from the opponent's hidden cards. |
 
 Turn a mod on with its switch: it is active in local mode. Tick **Also
 online** to keep it on with the official servers (dark mode and versus auto
