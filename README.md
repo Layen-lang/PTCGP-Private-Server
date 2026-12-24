@@ -1,168 +1,113 @@
+<div align="center">
+
 # PTCGP Private Server
 
-Run Pokémon TCG Pocket against your own local server, create separate profiles,
-edit their collections, and control pack openings from a native Windows app.
+**Pokémon TCG Pocket on your own PC: your profiles, your collection, your packs.**
 
-> [!IMPORTANT]
-> This is an unofficial, local-only interoperability project for advanced
-> users. It currently supports Pokémon TCG Pocket **1.8.1** on Windows with a
-> rooted Android emulator or rooted physical Android phone. Game data updates
-> are followed automatically. It is not affiliated
-> with Nintendo, The Pokémon Company, Creatures Inc., or DeNA.
+[![Latest release](https://img.shields.io/github/v/release/Layen-lang/PTCGP-Private-Server?display_name=tag&label=release)](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest)
+![Game version 1.8.1](https://img.shields.io/badge/game-1.8.1-00BEE6)
+![Windows 10 or later](https://img.shields.io/badge/Windows-10%2B-0078D4)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[![Latest release](https://img.shields.io/github/v/release/Layen-lang/PTCGP-Private-Server?display_name=tag)](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest)
-
-[Download the latest release](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest)
-· [Installation guide](docs/INSTALLATION.md)
+[**Download**](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest)
+· [Installation](docs/INSTALLATION.md)
 · [User guide](docs/USAGE.md)
 · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
-## See it in action
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/pack-studio-dark.png">
+  <img src="docs/assets/screenshots/pack-studio-light.png" alt="The Pack Studio page of PTCGP Private Server, with an example of the cards a pack would give">
+</picture>
 
-Manage independent local profiles, resources, collections, and cosmetics from
-the control panel.
+</div>
 
-![Local profile management in the control panel](docs/assets/screenshots/control-panel-accounts.png)
+PTCGP Private Server is a Windows app that runs the game against a server on
+your computer. Local profiles are separate from your official account, and you
+can switch back to the official servers at any time.
 
-Open a local profile in the game and experiment with its collection without
-touching an official account.
+> [!IMPORTANT]
+> This is an unofficial project for advanced users: it needs a **rooted**
+> Android emulator or phone. It is not affiliated with Nintendo, The Pokémon
+> Company, Creatures Inc., or DeNA.
+
+## What you can do
+
+| Page | What it is for |
+| --- | --- |
+| **Accounts** | Create as many local profiles as you like and edit their level, resources, cards, emblems and cosmetics. |
+| **Pack Studio** | Keep the game's odds, or decide what packs give: five chosen cards, a kind of pack, a rarity, or your own mix. |
+| **Wonder Pick** | Pick from your other accounts, friends and simulated players. Choose the card you win or compose your own picks. |
+| **Versus** | Battle between your devices in random, private, ranked and event matches, or alone against bots in ranked. |
+| **Game Mods** | Open more than 10 packs at once, turn on a dark mode, let the game play versus battles, or replace its battle AI. |
+| **Traffic** and **Logs** | Follow the sanitized exchanges between the game and the server, and what the app does. |
+
+You can also play on several devices at the same time, each with its own
+profile, over USB or Wi-Fi.
+
+## Requirements
+
+- Windows 10 or later.
+- Pokémon TCG Pocket **1.8.1**, installed by you. Game data updates are
+  followed automatically.
+- A 64-bit Android emulator or ARM64 phone with **root**, ADB, `adb reverse`
+  and writable system mounts. Developer options alone are not enough.
+- `adb.exe` in your `PATH`.
+
+The [installation guide](docs/INSTALLATION.md) explains how to check each point
+and how to [connect a phone](docs/INSTALLATION.md#physical-android-phone-usb-or-wi-fi).
+
+## Get started
+
+1. Download and run `PTCGPPrivateServer-win-Setup.exe` from the
+   [latest release](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest).
+   It does not need administrator rights.
+2. Start your emulator or connect your phone, and check that `adb devices`
+   lists it as `device`.
+3. Open **PTCGP Private Server** and let it import the data of your installed
+   game. This happens once.
+4. Select **Local** and wait for **Private server active**.
+5. In **Accounts**, create a profile and select **Open account**. The game
+   starts on it.
+6. When you finish, select **Official** to go back to the official servers, or
+   **Stop all** to restore every device and close the local tools.
 
 <p align="center">
-  <img src="docs/assets/screenshots/game-local-collection.png" alt="A local card collection displayed in the game" width="380">
+  <img src="docs/assets/screenshots/game-local-collection.png" alt="The card collection of a local profile in the game" width="280">
 </p>
 
-## What can you do with it?
+The app updates itself: when a new version is ready, select **Update and
+restart** at the bottom of the sidebar. Your profiles and settings are kept.
 
-- Create, duplicate, reorder, edit, and delete independent local profiles.
-- Change a profile's level, experience, resources, cards, emblems, and
-  cosmetics.
-- Open a selected local profile directly in the game.
-- Play on a rooted Android phone over USB or Wi-Fi ADB.
-- Run different local profiles on several Android devices at the same time.
-- Keep official pack odds or force a table, rarity, exact composition, or
-  custom nonstandard pack.
-- Use Wonder Pick in local mode, with simulated players, and choose the card
-  you will win or compose picks from the **Wonder Pick** page.
-- Inspect sanitized HTTP and gRPC traffic and follow launcher logs live.
-- Switch safely between the private server and the official service.
-- Receive updates automatically and install them from the control panel.
-- Battle between your own devices in local mode: random and private
-  matches, ranked matches (with the season's bots when you play alone) and
-  emblem events, followed from the **Versus** page.
-- Change the game itself from the **Game Mods** page: more than 10 packs per
-  opening, a dark mode, and an Auto button for versus battles, chosen for
-  each emulator. Dark mode and versus auto can also stay on with the official
-  servers.
-
-Local profiles are stored in SQLite on your computer. They do not replace or
-modify your official account. Local PvP only pairs devices served by your
-own panel; it never reaches official players.
-
-## Before you start
-
-You need:
-
-- Windows 10 or later;
-- Pokémon TCG Pocket **1.8.1**, installed by you;
-- a rooted 64-bit Android phone (ARM64) or emulator (x86-64 or ARM64) that runs
-  the supported ARM64 game, with ADB, root access, `adb reverse`, and writable
-  system mounts;
-- `adb.exe` available in `PATH`.
-
-You do **not** need Go or Rust when using a published release. Those
-tools are only required to run the project from source.
-
-A rooted physical phone has been tested successfully, including over Wi-Fi ADB.
-Root is required on phones too; developer options alone are insufficient.
-See [phone setup over USB or Wi-Fi](docs/INSTALLATION.md#physical-android-phone-usb-or-wi-fi)
-for the connection steps. The Windows computer still runs the server and must
-stay on and connected while you play.
+## Stay safe
 
 > [!CAUTION]
 > Local mode temporarily changes Android routing, installs a local certificate
-> authority, and applies a hash-verified patch to one game library. Always use
-> **Official** before signing in to an official account. Never expose ports
-> `443`, `8080`, `8081`, or additional emulators' game and administration ports
-> to your network or the Internet.
+> authority, and patches one game library after checking it. Always select
+> **Official** before you sign in to an official account.
 
-## Install in 5 minutes
-
-1. Download `PTCGPPrivateServer-win-Setup.exe` from the
-   [latest release](https://github.com/Layen-lang/PTCGP-Private-Server/releases/latest).
-2. Run it. It installs for your Windows user, without administrator rights,
-   and opens the control panel.
-3. Start your rooted emulator, or connect your rooted phone using the
-   [phone setup guide](docs/INSTALLATION.md#physical-android-phone-usb-or-wi-fi).
-4. Open Command Prompt and check that `adb devices` lists the Android device as
-   `device`.
-5. Open **PTCGP Private Server** from the Start menu or the desktop shortcut.
-6. Let the panel import data from the installed game. Select a device if
-   several are connected. The Accounts page opens when validation completes.
-
-If any requirement is unclear, follow the
-[step-by-step installation guide](docs/INSTALLATION.md) before continuing.
-
-> [!TIP]
-> **Automatic updates are built in — download once, then update from the panel.**
-> The installed app checks GitHub releases at startup and every six hours while
-> it is open, and downloads new versions in the background. When an update is
-> ready, click **Update and restart** at the bottom of the sidebar
-> (**Mettre à jour et redémarrer** in French) to install it. Your accounts and
-> settings are preserved; nothing needs to be downloaded manually.
-> See [how updates work](docs/LOCAL-DATA-UPDATES.md#program-updates).
-
-## First local profile
-
-1. After preparation, select **Local** and wait for **Private server
-   active**.
-2. Open **Accounts**, select **New account**, and choose an empty or complete
-   inventory.
-3. Adjust the profile if needed, then select **Open account**.
-4. When you finish, select **Official** to restore normal game routing, or
-   **Stop all** to restore every managed emulator and close the local tools.
-
-Choose the Android device at the top right, next to **Refresh**. To play on a
-second device, select it, enable **Local**, and open a different profile. The
-first game keeps running. Each profile can be used on only one device at a time.
-**Local** and **Official** apply to the selected device; **Stop all** applies
-to all managed devices. Switching devices or accounts reuses the prepared
-game data.
-
-The [user guide](docs/USAGE.md) explains every section of the control panel and
-the safest daily workflow.
+- Never expose ports `443`, `8080`, `8081`, or those of additional devices to
+  your network or the Internet.
+- Local battles only pair your own devices. They never reach official players.
+- Profiles, certificates and imported game data stay on your computer, in
+  `data/` and `certs/`. Git ignores both folders: keep them private.
 
 ## Documentation
 
-| Guide | For |
+| Guide | Contents |
 | --- | --- |
-| [Documentation index](docs/README.md) | Finding the right guide |
-| [Installation](docs/INSTALLATION.md) | Releases, source setup, and emulator checks |
-| [Using the server](docs/USAGE.md) | Modes, profiles, packs, traffic, and backups |
-| [Troubleshooting](docs/TROUBLESHOOTING.md) | Startup, ADB, root, ports, and recovery |
-| [Configuration](docs/CONFIGURATION.md) | Local settings, environment variables, and CLI |
-| [Architecture](docs/ARCHITECTURE.md) | Components, ports, data flow, and boundaries |
-| [Game data](docs/GAME-DATA.md) | Runtime data layout and compatibility |
-| [Preparation and updates](docs/LOCAL-DATA-UPDATES.md) | First launch, recovery, and signed updates |
-| [Development](docs/DEVELOPMENT.md) | Build, test, and release workflow |
+| [Installation](docs/INSTALLATION.md) | Releases, phones, emulators and several devices |
+| [User guide](docs/USAGE.md) | Every page of the app, daily use and backups |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Startup, ADB, root, ports and recovery |
+| [Preparation and updates](docs/LOCAL-DATA-UPDATES.md) | First launch, game data and app updates |
+| [Configuration](docs/CONFIGURATION.md) | Settings, environment variables and command line |
+| [Architecture](docs/ARCHITECTURE.md) | Components, ports and data flow |
+| [Development](docs/DEVELOPMENT.md) | Build from source, test and release |
 
-Also see [Security](SECURITY.md), [Contributing](CONTRIBUTING.md), the
-[changelog](CHANGELOG.md), and the [third-party notice](NOTICE.md).
+See also the [full index](docs/README.md), the [changelog](CHANGELOG.md),
+[Contributing](CONTRIBUTING.md) and [Security](SECURITY.md).
 
-## Data and privacy
+## License
 
-The project stays on your machine by default:
-
-| Path | Contents |
-| --- | --- |
-| `data/` | Profiles, SQLite database, logs, and runtime state |
-| `certs/` | Locally generated certificate authority and private key |
-| `data/generations/` | Locally imported game images and master data |
-
-`data/` and `certs/` are ignored by Git. Treat them as private and never attach
-them to a public issue without carefully reviewing their contents.
-
-## License and third-party material
-
-Original project code is available under the [MIT License](LICENSE). Pokémon
-names, artwork, and game data remain the property of their respective owners
-and are not covered by that license. See [NOTICE.md](NOTICE.md) for details.
+The project's own code is under the [MIT License](LICENSE). Pokémon names,
+artwork and game data belong to their respective owners and are not covered by
+it; see [NOTICE.md](NOTICE.md).

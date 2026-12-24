@@ -4,7 +4,7 @@ All notable project changes are documented here. The first three version
 components identify the compatible game version; the fourth is the project
 revision for that game version.
 
-## [Unreleased]
+## [1.8.1.8] - 2026-12-24
 
 ### Added
 
@@ -36,9 +36,18 @@ revision for that game version.
   battles crown their winner, and the bots' settings sit on the ranked tile.
 - **Game Mods**: each mod is off, on in local mode or on everywhere, and the
   numbers of packs of giant openings are added one by one.
+- Versus auto battle is played by the game's own Auto loop, as in solo
+  battles: no more forced moves, and hidden cards are only guessed from what
+  was seen during the battle.
+- The README is shorter and shows the current application.
 
 ### Fixed
 
+- Versus auto battle works on real phones. The game used to close about ten
+  seconds after it started.
+- Game Mods install on real phones over Wi-Fi: missing files are copied in one
+  transfer, tried again after a short disconnection, instead of thousands of
+  separate commands.
 - A Wonder Pick costs stamina for its rarest card, not for the card won, and
   its experience follows that cost.
 - Wonder stamina that had been full for a while no longer refills at once

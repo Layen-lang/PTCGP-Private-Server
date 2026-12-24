@@ -189,6 +189,8 @@ are kept until the server stops. Ranked points and event wins are edited in
 
 ## Wonder Pick
 
+![The Wonder Pick page, with a bonus pick, a Chansey pick and simulated players' picks](assets/screenshots/wonder-pick.png)
+
 The page shows the Wonder Pick list of one account in local mode, drawn like
 the game's screen and three picks to a row: 12 picks and the last 4 expired
 ones, renewed every 30 minutes. Picks come from packs opened by your other
