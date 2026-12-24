@@ -160,13 +160,17 @@ func (s *Store) build(ctx context.Context, cfg configuration.Config, source andr
 		return "", Manifest{}, err
 	}
 	defer os.RemoveAll(stage)
+	mods, err := s.buildModifications(settings)
+	if err != nil {
+		return "", Manifest{}, err
+	}
 	request := filepath.Join(s.dir, "builds", id+".request.json")
 	defer os.Remove(request)
 	if err := writeJSON(request, map[string]any{
 		"originals":     filepath.Join(s.dir, "originals"),
 		"assetIndex":    cfg.Client.AndroidAssetAladdinHash,
 		"masterIndex":   cfg.Client.MasterMemoryAladdinHash,
-		"modifications": settings.enabled(),
+		"modifications": mods,
 	}); err != nil {
 		return "", Manifest{}, err
 	}

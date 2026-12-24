@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -49,6 +50,8 @@ func (h *Handler) currentSerial() string {
 //	PUT  /api/control/game-mods          {"modifications": {id: {"enabled", "official", "settings"}}}
 //	POST /api/control/game-mods/apply    build and install on the current device
 //	POST /api/control/game-mods/restore  restore the original game on it
+//	POST /api/control/game-mods/models   {"path"}: import a battle AI model file of this PC
+//	DELETE /api/control/game-mods/models/NAME  remove an imported model
 func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	cfg, store, ok := h.gameModsSetup()
@@ -79,6 +82,35 @@ func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.gameModsAction(w, r, cfg, store, path)
+	case r.Method == http.MethodPost && path == "models":
+		if !h.validateMutation(w, r) {
+			return
+		}
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil || body.Path == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a model file."})
+			return
+		}
+		if _, err := store.ImportModel(body.Path); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, store.Status(r.Context(), cfg, h.currentSerial()))
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "models/"):
+		if !h.validateMutation(w, r) {
+			return
+		}
+		name, err := url.PathUnescape(strings.TrimPrefix(path, "models/"))
+		if err == nil {
+			err = store.DeleteModel(name)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, store.Status(r.Context(), cfg, h.currentSerial()))
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found."})
 	}

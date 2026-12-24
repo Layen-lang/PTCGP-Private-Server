@@ -88,6 +88,10 @@ var Catalog = []Definition{
 	{ID: "darkMode", Defaults: json.RawMessage(`{}`), Official: true, Module: nativemods.DarkMode, normalize: noSettings},
 	// The Auto button of versus battles, played by the game's battle AI.
 	{ID: AutoBattle, Defaults: json.RawMessage(`{}`), Official: true, Native: true, Module: nativemods.Auto, normalize: noSettings},
+	// The game's battle AI model (solo opponents and the versus Auto
+	// button) replaced with a model imported on the panel. Local mode
+	// only: official mode always gets the game's own AI back.
+	{ID: CustomBattleAI, Defaults: json.RawMessage(`{"model":"","sha256":""}`), normalize: normalizeCustomBattleAI},
 }
 
 // AutoBattle is the id of the versus auto-battle modification.
@@ -312,7 +316,9 @@ type Store struct {
 	dir string
 	mu  sync.Mutex
 	// work serializes builds and device changes.
-	work    sync.Mutex
+	work sync.Mutex
+	// models serializes imports and removals of battle AI models.
+	models  sync.Mutex
 	state   state
 	devices map[string]Installation
 }

@@ -550,6 +550,18 @@ pub struct GameModStatus {
     #[serde(deserialize_with = "null_default")]
     pub modifications: Vec<GameModReport>,
     pub device: Option<GameModInstallation>,
+    /// Battle AI models imported for the custom battle AI.
+    #[serde(deserialize_with = "null_default")]
+    pub models: Vec<GameModel>,
+}
+
+/// A battle AI model imported on the panel.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameModel {
+    pub name: String,
+    pub size: i64,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -703,6 +715,14 @@ impl Api {
     /// 15-minute limit) and installs the modifications on the device.
     pub fn apply_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/apply", Some(serde_json::json!({})), Csrf::Control) }
     pub fn restore_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/restore", Some(serde_json::json!({})), Csrf::Control) }
+    /// Copies a battle AI model file of this PC into the server's models.
+    pub fn import_game_model(&self, path: &str) -> Result<GameModStatus> {
+        self.slow().json("POST", "/api/control/game-mods/models", Some(serde_json::json!({ "path": path })), Csrf::Control)
+    }
+    pub fn delete_game_model(&self, name: &str) -> Result<GameModStatus> {
+        let name: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"._-".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        self.json("DELETE", &format!("/api/control/game-mods/models/{name}"), None, Csrf::Control)
+    }
 
     /// The same client for requests that outlast the usual timeout.
     fn slow(&self) -> Api {

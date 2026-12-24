@@ -14,6 +14,7 @@ pub mod aladin;
 pub mod asset;
 mod boosters;
 pub mod clips;
+mod customai;
 mod darkmode;
 mod common_strings;
 pub mod master;
@@ -32,7 +33,7 @@ type Apply = fn(&mut Workspace, &Json) -> Result<Json>;
 
 /// Every modification: id and entry point.
 const MODIFICATIONS: &[(&str, Apply)] =
-    &[("boosters", boosters::apply), ("darkMode", darkmode::apply)];
+    &[("boosters", boosters::apply), ("customBattleAI", customai::apply), ("darkMode", darkmode::apply)];
 
 const ASSETS: &str = "Default";
 const MASTER: &str = "aladin";
@@ -132,7 +133,7 @@ impl Workspace {
         }
         let row = if namespace == ASSETS { self.assets.row(name)? } else { self.master.row(name)? };
         let blob = self.originals.blob(namespace, row)?;
-        let key = if namespace == ASSETS { Some(self.default_key(row.key)?) } else { None };
+        let key = if namespace == ASSETS && row.key != 0 { Some(self.default_key(row.key)?) } else { None };
         aladin::open(key.as_ref(), row, &blob).with_context(|| format!("original {name}"))
     }
     fn default_key(&mut self, id: u64) -> Result<[u8; 32]> {
@@ -237,7 +238,8 @@ fn build(request: &Path, out: &Path) -> Result<()> {
     for ((namespace, name), plain) in &changed {
         let (row, key) = if namespace == ASSETS {
             let row = ws.assets.row(name)?;
-            (row, Some(ws.default_key(row.key)?))
+            // Some assets are stored plain (key 0): no key to look up.
+            (row, if row.key != 0 { Some(ws.default_key(row.key)?) } else { None })
         } else {
             (ws.master.row(name)?, None)
         };

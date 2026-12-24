@@ -546,13 +546,15 @@ type Status struct {
 	Modifications []Report `json:"modifications"`
 	// Device is the current device's installation, if any.
 	Device *Installation `json:"device,omitempty"`
+	// Models are the battle AI models imported for the custom battle AI.
+	Models []Model `json:"models"`
 }
 
 // Status returns the page state for the device serial.
 func (s *Store) Status(ctx context.Context, cfg configuration.Config, serial string) Status {
 	settings := s.Settings(serial)
 	applied := s.applied(serial)
-	st := Status{Serial: serial, Settings: settings, Catalog: Catalog, Applied: applied != nil, Modifications: []Report{}}
+	st := Status{Serial: serial, Settings: settings, Catalog: Catalog, Applied: applied != nil, Modifications: []Report{}, Models: s.Models()}
 	if applied != nil {
 		a, _ := jsonEqual(settings.enabled(), applied.enabled())
 		m, _ := jsonEqual(settings.modes(), applied.modes())

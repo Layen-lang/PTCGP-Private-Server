@@ -2,9 +2,13 @@
 //! server catalog is off, on in local mode, or on in local and official
 //! mode (its "also online" box). Changes stay on the page until Apply installs them on the emulator;
 //! switching modes then installs the right ones by itself.
+//!
+//! The custom battle AI card also lists the battle AI models imported on
+//! the server: importing or deleting one takes effect at once, choosing one
+//! is a change like the others.
 
 use crate::ui::app::PageEvent;
-use crate::api::{AndroidDevice, Api, GameModEntry, GameModStatus};
+use crate::api::{AndroidDevice, Api, GameModEntry, GameModStatus, GameModel};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
 use crate::ui::forms;
@@ -19,6 +23,8 @@ use std::time::Duration;
 /// Sanity bounds only (as on the server).
 const MAX_CARDS: i64 = 9999;
 const MAX_PACKS: i64 = 9999;
+
+const CUSTOM_AI: &str = "customBattleAI";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -61,6 +67,10 @@ pub struct GameModsPage {
     notice: Option<String>,
     cards: Entity<InputState>,
     counts: Entity<InputState>,
+    /// Draft of the custom battle AI model: name and fingerprint.
+    ai_model: Option<(String, String)>,
+    /// A model import or deletion is running.
+    models_busy: bool,
     _poll: Task<()>,
 }
 
@@ -137,6 +147,8 @@ impl GameModsPage {
             notice: None,
             cards: forms::text_state("20", "20", window, cx),
             counts: forms::text_state("15, 50", "15, 50", window, cx),
+            ai_model: None,
+            models_busy: false,
             _poll: Task::ready(()),
         };
         page.reload(cx);
@@ -167,6 +179,7 @@ impl GameModsPage {
 
     fn set_status(&mut self, status: GameModStatus) {
         self.modes = status.settings.modifications.iter().map(|(id, e)| (id.clone(), Mode::of(e))).collect();
+        self.ai_model = saved_model(status.settings.modifications.get(CUSTOM_AI));
         self.status = status;
         self.loaded = true;
         self.synced = false;
@@ -200,7 +213,9 @@ impl GameModsPage {
     fn changes(&self, cx: &App) -> usize {
         let modes = self.status.settings.modifications.iter().filter(|(id, e)| self.mode(id) != Mode::of(e)).count();
         let boosters = self.mode("boosters") == Mode::of(&self.entry("boosters")) && self.boosters_changed(cx);
-        modes + usize::from(boosters)
+        let entry = self.entry(CUSTOM_AI);
+        let model = self.mode(CUSTOM_AI) != Mode::Off && self.mode(CUSTOM_AI) == Mode::of(&entry) && self.ai_model != saved_model(Some(&entry));
+        modes + usize::from(boosters) + usize::from(model)
     }
 
     /// Follows the server's progress while an action runs.
@@ -239,6 +254,16 @@ impl GameModsPage {
             let mode = self.mode(id);
             entry.enabled = mode != Mode::Off;
             entry.official = mode == Mode::Online;
+            if id == CUSTOM_AI && entry.enabled {
+                match &self.ai_model {
+                    Some((name, sha)) => entry.settings = json!({ "model": name, "sha256": sha }),
+                    None => {
+                        self.error = t("gameMods.customBattleAI.noModel");
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
             if id == "boosters" && entry.enabled {
                 match boosters_settings(&forms::text(&self.cards, cx), &forms::text(&self.counts, cx)) {
                     Ok(value) => entry.settings = value,
@@ -362,6 +387,94 @@ impl GameModsPage {
             .children(self.error_line(id, p))
     }
 
+    /// Asks for a model file and imports it; the imported model is chosen.
+    fn import_model(&mut self, cx: &mut Context<Self>) {
+        if self.models_busy || self.running.is_some() { return }
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("gameMods.customBattleAI.pick").into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |page, cx| {
+                page.models_busy = true;
+                page.error.clear();
+                let before: Vec<String> = page.status.models.iter().map(|m| m.name.clone()).collect();
+                let path = path.to_string_lossy().to_string();
+                spawn_api(cx, &page.api, move |api| api.import_game_model(&path), move |page, result, _| {
+                    page.models_busy = false;
+                    match result {
+                        Ok(status) => {
+                            if let Some(new) = status.models.iter().find(|m| !before.contains(&m.name)) {
+                                page.ai_model = Some((new.name.clone(), new.sha256.clone()));
+                            }
+                            page.status.models = status.models;
+                        }
+                        Err(error) => page.error = error.to_string(),
+                    }
+                });
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn delete_model(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.models_busy || self.running.is_some() { return }
+        self.models_busy = true;
+        self.error.clear();
+        spawn_api(cx, &self.api, { let name = name.clone(); move |api| api.delete_game_model(&name) }, move |page, result, _| {
+            page.models_busy = false;
+            match result {
+                Ok(status) => {
+                    if page.ai_model.as_ref().is_some_and(|(n, _)| *n == name) {
+                        page.ai_model = None;
+                    }
+                    page.status.models = status.models;
+                }
+                Err(error) => page.error = error.to_string(),
+            }
+        });
+    }
+
+    fn model_row(&self, index: usize, model: &GameModel, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let busy = self.running.is_some() || self.models_busy;
+        let chosen = self.ai_model.as_ref().is_some_and(|(n, s)| *n == model.name && *s == model.sha256);
+        let pick = (model.name.clone(), model.sha256.clone());
+        let name = model.name.clone();
+        div().id(("game-model", index)).flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(8.)).border_1()
+            .border_color(if chosen { p.brand } else { p.line }).when(chosen, |d| d.bg(p.brand_soft))
+            .when(!busy, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                this.ai_model = Some(pick.clone());
+                this.notice = None;
+                cx.notify();
+            })))
+            .child(div().size(px(16.)).flex_none().rounded_full().border_1().border_color(if chosen { p.brand } else { p.control_border })
+                .flex().items_center().justify_center().when(chosen, |d| d.child(div().size(px(8.)).rounded_full().bg(p.brand))))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(model.name.clone()))
+                .child(div().text_size(px(11.)).text_color(p.muted).child(tf("gameMods.customBattleAI.size", &[("mb", &format!("{:.1}", model.size as f64 / 1_048_576.0)), ("id", &&model.sha256[..12.min(model.sha256.len())])]))))
+            .child(kit::button(SharedString::from(format!("game-model-delete-{index}")), Kind::Quiet, t("gameMods.customBattleAI.delete"), Some("trash"), busy, p)
+                .when(!busy, |b| b.on_click(cx.listener(move |this, _, _, cx| this.delete_model(name.clone(), cx)))))
+    }
+
+    fn custom_ai_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let on = self.mode(CUSTOM_AI) != Mode::Off;
+        let busy = self.running.is_some() || self.models_busy;
+        let models = self.status.models.clone();
+        let missing = self.ai_model.as_ref().is_some_and(|(n, s)| !models.iter().any(|m| m.name == *n && m.sha256 == *s));
+        card(p)
+            .child(self.header(CUSTOM_AI, "brain", p, cx))
+            .when(on, |d| d
+                .child(div().mt(px(16.)).flex().flex_col().gap(px(8.))
+                    .when(models.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(p.muted).child(t("gameMods.customBattleAI.none"))))
+                    .children(models.iter().enumerate().map(|(i, m)| self.model_row(i, m, p, cx)))
+                    .when(missing, |d| d.child(div().text_size(px(12.)).text_color(p.warning).child(t("gameMods.customBattleAI.missing")))))
+                .child(div().mt(px(12.)).flex().items_center().gap(px(12.))
+                    .child(kit::button("game-model-import", Kind::Secondary, t("gameMods.customBattleAI.import"), Some("upload"), busy, p)
+                        .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.import_model(cx)))))
+                    .when(self.models_busy, |d| d.child(kit::spinner(16., p.muted)))
+                    .child(div().flex_1().text_size(px(12.)).text_color(p.muted).child(t("gameMods.customBattleAI.hint")))))
+            .children(self.error_line(CUSTOM_AI, p))
+    }
+
     /// Fills the boosters fields from the saved settings.
     fn sync_boosters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.entry("boosters").settings;
@@ -411,6 +524,14 @@ impl GameModsPage {
     }
 }
 
+/// The model chosen in saved custom battle AI settings.
+fn saved_model(entry: Option<&GameModEntry>) -> Option<(String, String)> {
+    let settings = &entry?.settings;
+    let name = settings.get("model").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let sha = settings.get("sha256").and_then(Value::as_str).unwrap_or_default();
+    Some((name.to_string(), sha.to_string()))
+}
+
 fn card(p: &Palette) -> Div {
     div().p(px(20.)).rounded(px(10.)).border_1().border_color(p.line).bg(p.panel).flex().flex_col()
 }
@@ -431,6 +552,7 @@ impl Render for GameModsPage {
             "boosters" => Some(self.boosters_card(&p, cx)),
             "darkMode" => Some(self.simple_card("darkMode", "moon", &p, cx)),
             "autoBattle" => Some(self.simple_card("autoBattle", "swords", &p, cx)),
+            CUSTOM_AI => Some(self.custom_ai_card(&p, cx)),
             _ => None,
         }).collect();
         let bar = self.changes_bar(&p, cx);
