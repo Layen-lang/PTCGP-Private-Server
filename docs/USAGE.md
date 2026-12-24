@@ -126,19 +126,29 @@ account. A profile in use must be released before it can be deleted.
 
 ## Pack Studio
 
-Pack Studio controls the result of future local pack openings. Its active rule
-is shared by all local profiles.
+Pack Studio decides what the next packs opened in local mode contain, for all
+local accounts. Click a tile to choose the kind of draw:
 
-- **Official odds** keeps the normal pack behavior.
-- **Force one table** uses a chosen compatible draw table.
-- **Force one rarity** guarantees a chosen rarity where available.
-- **Five cards** defines an exact composition for a selected pack.
-- **Nonstandard pack** can change pack count, cards per pack, duplicate rules,
-  catalog filters, free openings, and the random seed.
+- **Official odds**: every pack opens as on the official servers.
+- **Five chosen cards**: one pack always gives the five cards you choose, on
+  their own page. The other packs keep the official odds.
+- **Kind of pack**: always the same kind (regular, rare, one more card…), with
+  random cards.
+- **Guaranteed rarity**: every card has the chosen rarity.
+- **Custom**: up to 11 cards per pack and 10 packs per x10 opening (more with
+  the giant openings mod), drawn from the expansions, rarities and types you
+  add. An x1 opening always gives one pack. Type the numbers or use their
+  buttons; the link under them leads to the mod that raises these limits.
 
-Review the summary before selecting **Activate this rule**. A fixed seed is
-useful for reproducing the same random draw. Remove or replace experimental
-rules when you want normal behavior again.
+The left side shows a pack and an example of what it would give, drawn again
+at each change. A pack without the chosen kind or rarity keeps the official
+odds. Each choice applies at once to the next pack opened; five chosen cards
+apply from the fifth one. The top of the page and a label on the tile say which
+draw is active.
+
+Two settings apply to every kind of draw: **Free openings** use no pack stamina
+or Poké Gold, and **Repeat a draw** gives the same cards again for the same
+number.
 
 ## Game Mods
 
@@ -150,19 +160,58 @@ the window. Each emulator keeps its own choices.
 | **Giant openings** | Opens more than 10 packs at once (the game's limit) and sets the cards per pack. Pack Studio then offers these counts. |
 | **Dark mode** | Dark interface colors. |
 | **Versus auto battle** | The Auto button also works in versus battles: the game's own Auto AI plays as in solo battles, from what you see and what you saw during the battle, never from the opponent's hidden cards. |
+| **Custom battle AI** | Replaces the game's battle AI with a model you import (`.ort`, in the format of the game's own): solo opponents and the versus Auto button. Local mode only. |
 
-Turn a mod on with its switch: it is active in local mode. Tick **Also
-online** to keep it on with the official servers (dark mode and versus auto
-battle only). Changes wait in a bar under the list; **Apply** installs them on
-the emulator, and they take effect the next time the game starts. Switching
-between Local and Official then installs the right mods by itself.
-**Restore the original game** turns every mod off on that emulator.
+Each mod is **Off**, on in **Local** mode, or on **Everywhere**, the official
+servers included (dark mode and versus auto battle only). For giant openings, set the
+cards per pack and add the numbers of packs one by one. Changes wait in a bar under the list;
+**Install** copies them to the emulator, and they take effect the next time the
+game starts. Switching between Local and Official then installs the right mods
+by itself. **Restore the original game** turns every mod off on that emulator.
 
-Asset mods (giant openings, dark mode) are built on the PC from the game's own
+Asset mods (giant openings, dark mode, custom battle AI) are built on the PC from the game's own
 files the first time, then reused. Dark mode also installs a game module, like
 versus auto battle, for the screens those files cannot reach (the transition
 between screens, the background under the collection). After an official game data update the
-game downloads its files again; apply the mods again once it is done.
+game downloads its files again; install the mods again once it is done.
+
+## Versus
+
+The page follows the versus battles of the devices in local mode. The battle
+being played is shown at the top with both players, their rank and its clock;
+a player waiting for an opponent has a free place beside them. Below, each
+device tells which account plays on it, then come the game's modes: random,
+private and event matches need two devices, ranked matches also work alone when
+bots are on. The **Ranked match** tile turns them on and sets how long a player
+waits before one comes. The last battles, on the side, crown the winner; they
+are kept until the server stops. Ranked points and event wins are edited in
+**Accounts**.
+
+## Wonder Pick
+
+The page shows the Wonder Pick list of one account in local mode, drawn like
+the game's screen and three picks to a row: 12 picks and the last 4 expired
+ones, renewed every 30 minutes. Picks come from packs opened by your other
+accounts and from simulated players, whose packs follow the game's odds. Up to 4 picks come from the account's friends.
+Expired picks can be restored in the game with a rewind watch or Poké Gold.
+Bonus and Chansey picks are shown first, then the friends' picks, the other
+players', the expired ones and those already picked.
+
+- Click a card to decide the one that will be won, whichever card you turn
+  over in the game: it gets a yellow frame. Click it again to leave it to
+  chance.
+- The **+** next to the stamina refills it.
+- **New picks** replaces the simulated picks; composed picks and those of your
+  accounts stay.
+- **Compose a pick** opens a page that shows the pick as the game will, with
+  its cost, beside every card in the order of their numbers. Filter the cards
+  by name, expansion or rarity, click 5 of them, and click one in the pick to make it the card won.
+- Point at a pick to show the button that removes it.
+- **Settings**, shared by all accounts and saved as you change them, turn
+  simulated players off, make picks free and set the chance of a Chansey or
+  bonus pick at each renewal. **Like the game** puts a chance back.
+
+The game shows changes the next time you open Wonder Pick.
 
 ## Traffic
 

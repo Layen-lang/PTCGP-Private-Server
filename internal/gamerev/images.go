@@ -10,7 +10,7 @@ import (
 )
 
 // ImageRules versions the rules below: a change re-plans every generation.
-const ImageRules = "image-rules-v1"
+const ImageRules = "image-rules-v4"
 
 // ImageCrop cuts one sprite out of an atlas texture.
 type ImageCrop struct {
@@ -40,25 +40,29 @@ type ImagePlan struct {
 	Blobs   map[string]Asset `json:"blobs"`
 }
 
-// The application's pictograms are sprites of the shared UI atlas. Their
-// rectangles change whenever the game repacks it, so they are kept only while
-// the atlas bundle is the one they were measured on.
+// The application's pictograms are sprites of the game's UI atlases. Their
+// rectangles change whenever the game repacks them, so they are kept only while
+// the atlas bundle is the one they were measured on. The interface fonts are
+// listed with them, for the same reason: their names are read in the bundle.
 //
 //go:embed ui_icons.json
 var uiIconsJSON []byte
 
 type uiIcon struct {
-	Output  string    `json:"output"`
-	Source  string    `json:"source"`
-	Crop    ImageCrop `json:"crop"`
-	Address string    `json:"address"`
-	Content string    `json:"content"`
+	Output   string     `json:"output"`
+	Category string     `json:"category"`
+	Source   string     `json:"source"`
+	Crop     *ImageCrop `json:"crop"`
+	Address  string     `json:"address"`
+	Content  string     `json:"content"`
 }
 
 var cardRarities = map[string]bool{"C": true, "U": true, "R": true, "RR": true, "AR": true, "SR": true, "SAR": true, "IM": true, "UR": true, "S": true, "SSR": true}
 
 var (
-	itemIcon   = regexp.MustCompile(`^Common/UI/Textures/System/(ItemIcons/.+)\.png$`)
+	itemIcon = regexp.MustCompile(`^Common/UI/Textures/System/(ItemIcons/.+)\.png$`)
+	// Expansion logos, in the languages of the application.
+	logo       = regexp.MustCompile(`^Common/UI/Textures/System/(Exp/LOGO_expansion_[^/]+_(?:en_US|fr_FR))\.png$`)
 	packIcon   = regexp.MustCompile(`^Common/UI/Textures/System/Pack/(PACK_ICON_(.+))\.png$`)
 	cardFace   = regexp.MustCompile(`^Common/CardNew/Face/[^/]+/[^/]+/[^/]+/(c((?:PK|TR)_\d+_\d+_\d+)_.*_([A-Za-z]+))/M/Textures/(c[^/]+)_M_BT\.png$`)
 	coin       = regexp.MustCompile(`^Common/Asset3d/Supply/BattleCoin/Item/([^/]+)/Thumbnails/([^/]+)_BattleCoin\.png$`)
@@ -118,6 +122,8 @@ func BuildImages(index map[string]Asset) (ImagePlan, map[string]string, error) {
 		switch {
 		case itemIcon.MatchString(path):
 			add(lower, itemIcon.FindStringSubmatch(path)[1]+".png", "system", path, nil, asset)
+		case logo.MatchString(path):
+			add(lower, logo.FindStringSubmatch(path)[1]+".png", "system", path, nil, asset)
 		case packIcon.MatchString(path):
 			m := packIcon.FindStringSubmatch(path)
 			add(strings.ToLower(m[2]), "Pack/icons/"+m[1]+".png", "pack", path, nil, asset)
@@ -179,8 +185,11 @@ func BuildImages(index map[string]Asset) (ImagePlan, map[string]string, error) {
 		if !ok || atlas.Content != icon.Content {
 			continue
 		}
-		crop := icon.Crop
-		add("", icon.Output, "ui-icons", icon.Source, &crop, atlas)
+		category := icon.Category
+		if category == "" {
+			category = "ui-icons"
+		}
+		add("", icon.Output, category, icon.Source, icon.Crop, atlas)
 	}
 	if len(plan.Outputs) == 0 {
 		return plan, nil, fmt.Errorf("the asset index lists no known image")

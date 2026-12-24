@@ -18,6 +18,7 @@ import (
 	orderpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/order"
 	packpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/pack"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -36,6 +37,7 @@ func (analyticsLogServer) SendAnalyticsLogV1(context.Context, *api.AnalyticsLogS
 type collectionServer struct {
 	api.UnimplementedCollectionServer
 	players *player.Manager
+	wonder  *wonderpick.Engine
 }
 
 type playerLevelServer struct {
@@ -311,17 +313,17 @@ func localChallengePower() *feedpb.ChallengePower {
 	return &feedpb.ChallengePower{Amount: 5, LastAutoHealedAt: timestamppb.Now(), AutoHealLimit: 5, HealSecPerPower: 43200, ManualHealLimit: 8}
 }
 
-func registerSupplementalServers(server grpc.ServiceRegistrar, players *player.Manager, packs *packlab.Engine) {
+func registerSupplementalServers(server grpc.ServiceRegistrar, players *player.Manager, packs *packlab.Engine, wonder *wonderpick.Engine) {
 	api.RegisterAnalyticsLogServer(server, analyticsLogServer{})
 	api.RegisterAlbumServer(server, albumServer{players: players})
 	api.RegisterCardSkinServer(server, cardSkinServer{players: players})
-	api.RegisterCollectionServer(server, collectionServer{players: players})
+	api.RegisterCollectionServer(server, collectionServer{players: players, wonder: wonder})
 	api.RegisterGiveCardServer(server, giveCardServer{players: players})
 	api.RegisterItemShopServer(server, itemShopServer{players: players})
 	api.RegisterPlayerLevelServer(server, playerLevelServer{players: players})
 	api.RegisterMountServer(server, mountServer{players: players})
 	api.RegisterPlayerServer(server, playerServer{players: players})
-	api.RegisterThankRewardServer(server, thankRewardServer{players: players})
+	api.RegisterThankRewardServer(server, thankRewardServer{players: players, wonder: wonder})
 	api.RegisterSignInWithAppleServer(server, signInWithAppleServer{})
 	api.RegisterSpecialPackServer(server, specialPackServer{players: players, packs: packs})
 	api.RegisterTutorialServer(server, tutorialServer{players: players, packs: packs})

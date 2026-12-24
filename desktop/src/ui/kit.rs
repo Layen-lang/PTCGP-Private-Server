@@ -26,6 +26,8 @@ pub fn width(cx: &App) -> f32 { cx.try_global::<Viewport>().map(|v| v.0).unwrap_
 pub fn compact(cx: &App) -> bool { width(cx) <= 1100. }
 /// `@media (max-width: 950px)`.
 pub fn narrow(cx: &App) -> bool { width(cx) <= 950. }
+/// The sidebar, reduced to an icon rail in a narrow window.
+pub fn sidebar_width(cx: &App) -> f32 { if narrow(cx) { 72. } else if compact(cx) { 208. } else { 244. } }
 
 /// Icon by Lucide name (`icons/<name>.svg`), drawn with the game's own
 /// pictogram when one with the same meaning has been imported.
@@ -52,6 +54,9 @@ impl AssetSource for AppAssets {
         if path == "app/logo.svg" {
             return Ok(Some(Cow::Borrowed(LOGO.as_bytes())));
         }
+        if path == RGB_RARITY {
+            return Ok(Some(Cow::Borrowed(RGB_RARITY_SVG.as_bytes())));
+        }
         if path.starts_with("game-icons/") {
             return Ok(crate::ui::game_icons::load(path).map(Cow::Owned));
         }
@@ -59,6 +64,12 @@ impl AssetSource for AppAssets {
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> { gpui_kit::assets::AllAssets.list(path) }
 }
+
+/// The rarity symbol of the red, green and blue Mew of the paper card game:
+/// three discs, each over the next, around a white middle. The outline, the size
+/// and the shine are those of the game's rarity icons.
+pub const RGB_RARITY: &str = "app/rgb-rarity.svg";
+const RGB_RARITY_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="20" height="20"><defs><linearGradient id="red" x1="0.1" y1="0.1" x2="0.9" y2="0.9"><stop offset="0" stop-color="#ff3b3f"/><stop offset="0.3" stop-color="#ff9a94"/><stop offset="0.62" stop-color="#d4000f"/><stop offset="1" stop-color="#ff3b3f"/></linearGradient><linearGradient id="green" x1="0.1" y1="0.1" x2="0.9" y2="0.9"><stop offset="0" stop-color="#2fc24a"/><stop offset="0.3" stop-color="#a2f0a0"/><stop offset="0.62" stop-color="#0c9a35"/><stop offset="1" stop-color="#2fc24a"/></linearGradient><linearGradient id="blue" x1="0.1" y1="0.1" x2="0.9" y2="0.9"><stop offset="0" stop-color="#2f6be8"/><stop offset="0.3" stop-color="#8fbcff"/><stop offset="0.62" stop-color="#0f3fb4"/><stop offset="1" stop-color="#2f6be8"/></linearGradient><clipPath id="inRed"><circle cx="64" cy="52.8" r="24.6"/></clipPath><clipPath id="inGreen"><circle cx="51.2" cy="75.2" r="24.6"/></clipPath></defs><circle cx="64" cy="52.8" r="33"/><circle cx="51.2" cy="75.2" r="33"/><circle cx="76.8" cy="75.2" r="33"/><circle cx="76.8" cy="75.2" r="24.6" fill="url(#blue)"/><circle cx="51.2" cy="75.2" r="24.6" fill="url(#green)"/><circle cx="64" cy="52.8" r="24.6" fill="url(#red)"/><g clip-path="url(#inRed)"><circle cx="76.8" cy="75.2" r="24.6" fill="url(#blue)"/><g clip-path="url(#inGreen)"><circle cx="76.8" cy="75.2" r="24.6" fill="#fff"/></g></g></svg>"##;
 
 const LOGO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none"><rect x="6.5" y="3.5" width="27" height="33" rx="5.5" stroke="black" stroke-width="3"/><path d="M20 10.25c.76 3.8 2.95 5.99 6.75 6.75-3.8.76-5.99 2.95-6.75 6.75-.76-3.8-2.95-5.99-6.75-6.75 3.8-.76 5.99-2.95 6.75-6.75Z" fill="black"/><circle cx="27.5" cy="27.5" r="2" fill="black"/></svg>"#;
 
@@ -166,6 +177,14 @@ pub fn remote_image(url: &str, base: &str, p: &Palette) -> AnyElement {
 
 pub fn placeholder(p: &Palette) -> Div {
     div().size_full().flex().items_center().justify_center().bg(p.tint).child(icon("wallet-cards", 20., p.muted))
+}
+
+/// An account's picture, or its initial while the picture is unknown.
+pub fn avatar(name: &str, url: &str, size: f32, base: &str, p: &Palette) -> Div {
+    let circle = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
+    if !url.is_empty() { return circle.child(remote_image(url, base, p)) }
+    circle.flex().items_center().justify_center().bg(rgb(0xDFE5DC)).text_color(rgb(0x315D50))
+        .text_size(px(size * 0.4)).font_weight(FontWeight::EXTRA_BOLD).child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
 }
 
 /// A pulsing-free skeleton block (`.card-skeleton`, `.inventory-skeleton i`).

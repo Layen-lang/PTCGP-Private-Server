@@ -1,7 +1,11 @@
 pub mod app;
+pub mod card_library;
 pub mod device;
 pub mod forms;
 pub mod game_icons;
+pub mod game_look;
 pub mod kit;
+pub mod number_field;
 pub mod pages;
+pub mod spotlight;
 pub mod tasks;

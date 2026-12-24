@@ -1,20 +1,24 @@
 //! Game modifications of the selected emulator: each modification of the
-//! server catalog is off, on in local mode, or on in local and official
-//! mode (its "also online" box). Changes stay on the page until Apply installs them on the emulator;
+//! server catalog is off, on in local mode, or on everywhere (official mode
+//! too). Changes stay on the page until they are installed on the emulator;
 //! switching modes then installs the right ones by itself.
 //!
 //! The custom battle AI card also lists the battle AI models imported on
 //! the server: importing or deleting one takes effect at once, choosing one
 //! is a change like the others.
 
-use crate::ui::app::PageEvent;
 use crate::api::{AndroidDevice, Api, GameModEntry, GameModStatus, GameModel};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
+use crate::ui::app::PageEvent;
 use crate::ui::forms;
+use crate::ui::game_icons;
+use crate::ui::game_look::*;
 use crate::ui::kit::{self, icon, pal, Kind};
+use crate::ui::number_field::{NumberChanged, NumberField, Steps};
+use crate::ui::spotlight::Spotlight;
 use crate::ui::tasks::spawn_api;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -55,7 +59,6 @@ pub struct GameModsPage {
     api: Api,
     status: GameModStatus,
     loaded: bool,
-    synced: bool,
     /// The emulator the page is for, and the known ones.
     serial: String,
     devices: Vec<AndroidDevice>,
@@ -65,49 +68,37 @@ pub struct GameModsPage {
     step: Option<String>,
     error: String,
     notice: Option<String>,
-    cards: Entity<InputState>,
-    counts: Entity<InputState>,
+    /// Draft of the giant openings: cards per pack and packs per opening.
+    cards: i64,
+    counts: Vec<i64>,
+    cards_field: Entity<NumberField>,
+    /// The number of packs being added, and why it cannot be.
+    count_field: Entity<InputState>,
+    count_error: Option<String>,
     /// Draft of the custom battle AI model: name and fingerprint.
     ai_model: Option<(String, String)>,
     /// A model import or deletion is running.
     models_busy: bool,
+    spotlight: Spotlight,
     _poll: Task<()>,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<PageEvent> for GameModsPage {}
 
-/// The "boosters" settings typed on the page.
-fn boosters_settings(cards: &str, counts: &str) -> Result<Value, String> {
-    let cards: i64 = cards.trim().parse().ok().filter(|c| (1..=MAX_CARDS).contains(c)).ok_or_else(|| tf("gameMods.boosters.invalidCards", &[("max", &MAX_CARDS)]))?;
-    let mut list: Vec<i64> = Vec::new();
-    for part in counts.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
-        let value: i64 = part.parse().map_err(|_| tf("gameMods.boosters.invalidCount", &[("value", &part)]))?;
-        if value <= 10 {
-            return Err(tf("gameMods.boosters.countTooSmall", &[("value", &value)]));
-        }
-        if value > MAX_PACKS {
-            return Err(tf("gameMods.boosters.countTooLarge", &[("value", &value), ("max", &MAX_PACKS)]));
-        }
-        if value.to_string().starts_with("10") {
-            return Err(tf("gameMods.boosters.countStartsWithTen", &[("value", &value)]));
-        }
-        if list.contains(&value) {
-            return Err(tf("gameMods.boosters.countTwice", &[("value", &value)]));
-        }
-        list.push(value);
-    }
-    for a in &list {
-        for b in &list {
-            if a != b && b.to_string().starts_with(&a.to_string()) {
-                return Err(tf("gameMods.boosters.countsClash", &[("a", a), ("b", b)]));
-            }
-        }
-    }
-    if list.is_empty() {
-        return Err(t("gameMods.boosters.noCount"));
-    }
-    list.sort_unstable();
-    Ok(json!({ "cards": cards, "packCounts": list }))
+/// Numbers of cards a pack can have.
+const CARD_STEPS: Steps = Steps::Range { min: 1, max: MAX_CARDS, step: 5 };
+
+/// Why the game cannot offer this number of packs next to the others.
+fn count_problem(value: i64, others: &[i64]) -> Option<String> {
+    if value <= 10 { return Some(tf("gameMods.boosters.countTooSmall", &[("value", &value)])) }
+    if value > MAX_PACKS { return Some(tf("gameMods.boosters.countTooLarge", &[("value", &value), ("max", &MAX_PACKS)])) }
+    let text = value.to_string();
+    if text.starts_with("10") { return Some(tf("gameMods.boosters.countStartsWithTen", &[("value", &value)])) }
+    if others.contains(&value) { return Some(tf("gameMods.boosters.countTwice", &[("value", &value)])) }
+    let clash = others.iter().find(|other| other.to_string().starts_with(&text) || text.starts_with(&other.to_string()))?;
+    let (a, b) = (value.min(*clash), value.max(*clash));
+    Some(tf("gameMods.boosters.countsClash", &[("a", &a), ("b", &b)]))
 }
 
 /// The official pack counts a list of chosen counts hides (2 when 25 is
@@ -133,11 +124,20 @@ fn step_label(message: &str) -> String {
 
 impl GameModsPage {
     pub fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let cards_field = cx.new(|cx| NumberField::new(["fewer-mod-cards", "more-mod-cards"], CARD_STEPS, window, cx));
+        let count_field = forms::text_state("", &t("gameMods.boosters.add"), window, cx);
+        let subs = vec![
+            cx.subscribe(&cards_field, |this: &mut Self, _, event: &NumberChanged, cx| { this.cards = event.0; this.notice = None; cx.notify() }),
+            cx.subscribe_in(&count_field, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.add_count(window, cx),
+                InputEvent::Change => { this.count_error = None; cx.notify() }
+                _ => {}
+            }),
+        ];
         let mut page = GameModsPage {
             api,
             status: GameModStatus::default(),
             loaded: false,
-            synced: false,
             serial: String::new(),
             devices: Vec::new(),
             modes: Default::default(),
@@ -145,14 +145,25 @@ impl GameModsPage {
             step: None,
             error: String::new(),
             notice: None,
-            cards: forms::text_state("20", "20", window, cx),
-            counts: forms::text_state("15, 50", "15, 50", window, cx),
+            cards: 20,
+            counts: vec![15, 50],
+            cards_field,
+            count_field,
+            count_error: None,
             ai_model: None,
             models_busy: false,
+            spotlight: Spotlight::default(),
             _poll: Task::ready(()),
+            _subs: subs,
         };
         page.reload(cx);
         page
+    }
+
+    /// Leads the user to a modification.
+    pub fn reveal(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.spotlight.show(id);
+        cx.notify();
     }
 
     /// The selected emulator and the known ones; another emulator reloads
@@ -179,10 +190,13 @@ impl GameModsPage {
 
     fn set_status(&mut self, status: GameModStatus) {
         self.modes = status.settings.modifications.iter().map(|(id, e)| (id.clone(), Mode::of(e))).collect();
-        self.ai_model = saved_model(status.settings.modifications.get(CUSTOM_AI));
+        self.ai_model = saved_model(&status.settings.modifications.get(CUSTOM_AI).cloned().unwrap_or_default());
         self.status = status;
         self.loaded = true;
-        self.synced = false;
+        self.count_error = None;
+        let settings = self.entry("boosters").settings;
+        if let Some(cards) = settings.get("cards").and_then(Value::as_i64) { self.cards = cards }
+        if let Some(counts) = settings.get("packCounts").and_then(Value::as_array) { self.counts = counts.iter().filter_map(Value::as_i64).collect() }
     }
 
     fn entry(&self, id: &str) -> GameModEntry {
@@ -199,24 +213,33 @@ impl GameModsPage {
             .unwrap_or_else(|| serial.to_string())
     }
 
-    /// The boosters settings typed on the page, when they differ from the
-    /// saved ones (an error counts as a change: Apply shows it).
-    fn boosters_changed(&self, cx: &App) -> bool {
-        if self.mode("boosters") == Mode::Off { return false }
-        match boosters_settings(&forms::text(&self.cards, cx), &forms::text(&self.counts, cx)) {
-            Ok(value) => value != self.entry("boosters").settings,
-            Err(_) => true,
-        }
+    /// The giant openings of the page, as they are saved.
+    fn boosters(&self) -> Value { json!({ "cards": self.cards, "packCounts": self.counts }) }
+
+    /// Whether a modification differs from what is saved.
+    fn changed(&self, id: &str) -> bool {
+        let entry = self.entry(id);
+        self.mode(id) != Mode::of(&entry) || (entry.enabled && match id {
+            "boosters" => self.boosters() != entry.settings,
+            CUSTOM_AI => self.ai_model != saved_model(&entry),
+            _ => false,
+        })
+    }
+
+    /// Adds the number of packs typed.
+    fn add_count(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = forms::text(&self.count_field, cx).trim().to_owned();
+        if text.is_empty() || self.running.is_some() { return }
+        self.count_error = match text.parse() {
+            Ok(value) => count_problem(value, &self.counts).or_else(|| { self.counts.push(value); self.counts.sort_unstable(); self.notice = None; None }),
+            Err(_) => Some(tf("gameMods.boosters.invalidCount", &[("value", &text)])),
+        };
+        if self.count_error.is_none() { forms::set_text(&self.count_field, "", window, cx) }
+        cx.notify();
     }
 
     /// The number of modifications changed on the page.
-    fn changes(&self, cx: &App) -> usize {
-        let modes = self.status.settings.modifications.iter().filter(|(id, e)| self.mode(id) != Mode::of(e)).count();
-        let boosters = self.mode("boosters") == Mode::of(&self.entry("boosters")) && self.boosters_changed(cx);
-        let entry = self.entry(CUSTOM_AI);
-        let model = self.mode(CUSTOM_AI) != Mode::Off && self.mode(CUSTOM_AI) == Mode::of(&entry) && self.ai_model != saved_model(Some(&entry));
-        modes + usize::from(boosters) + usize::from(model)
-    }
+    fn changes(&self) -> usize { self.status.settings.modifications.keys().filter(|id| self.changed(id)).count() }
 
     /// Follows the server's progress while an action runs.
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -255,24 +278,20 @@ impl GameModsPage {
             entry.enabled = mode != Mode::Off;
             entry.official = mode == Mode::Online;
             if id == CUSTOM_AI && entry.enabled {
-                match &self.ai_model {
-                    Some((name, sha)) => entry.settings = json!({ "model": name, "sha256": sha }),
-                    None => {
-                        self.error = t("gameMods.customBattleAI.noModel");
-                        cx.notify();
-                        return;
-                    }
-                }
+                let Some((name, sha)) = &self.ai_model else {
+                    self.error = t("gameMods.customBattleAI.noModel");
+                    cx.notify();
+                    return;
+                };
+                entry.settings = json!({ "model": name, "sha256": sha });
             }
             if id == "boosters" && entry.enabled {
-                match boosters_settings(&forms::text(&self.cards, cx), &forms::text(&self.counts, cx)) {
-                    Ok(value) => entry.settings = value,
-                    Err(message) => {
-                        self.error = message;
-                        cx.notify();
-                        return;
-                    }
+                if self.counts.is_empty() {
+                    self.count_error = Some(t("gameMods.boosters.noCount"));
+                    cx.notify();
+                    return;
                 }
+                entry.settings = self.boosters();
             }
         }
         if !self.start(Action::Apply, cx) { return }
@@ -283,11 +302,10 @@ impl GameModsPage {
     }
 
     /// Drops the changes made on the page.
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel(&mut self, cx: &mut Context<Self>) {
         let status = self.status.clone();
         self.set_status(status);
         self.error.clear();
-        self.sync_boosters(window, cx);
         cx.notify();
     }
 
@@ -320,71 +338,61 @@ impl GameModsPage {
 
     fn title(&self, id: &str) -> String { t(&format!("gameMods.{id}.title")) }
 
-    /// The switch of a modification: off, or on in local mode (it keeps
-    /// its "also online" choice off).
-    fn switch(&self, id: &'static str, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let busy = self.running.is_some();
-        let on = self.mode(id) != Mode::Off;
-        kit::switch(SharedString::from(format!("{id}-switch")), on, p).when(!busy, |d| d.on_click(cx.listener(move |this, _, _, cx| {
-            this.modes.insert(id.into(), if on { Mode::Off } else { Mode::Local });
+    /// Off, on in local mode or, when the catalog allows it, on everywhere.
+    fn mode_choice(&self, id: &'static str, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        const MODES: [Mode; 3] = [Mode::Off, Mode::Local, Mode::Online];
+        let everywhere = self.status.catalog.iter().any(|d| d.id == id && d.official);
+        let labels = [(t("gameMods.off"), None), (t("gameMods.local"), None), (t("gameMods.online"), Some(t("gameMods.onlineHint")))];
+        let selected = MODES.iter().position(|mode| *mode == self.mode(id)).unwrap_or(0);
+        segments(id, &labels[..if everywhere { 3 } else { 2 }], selected, self.running.is_none() && self.loaded, look, p, cx, move |this: &mut Self, i, cx| {
+            this.modes.insert(id.into(), MODES[i]);
             this.notice = None;
             cx.notify();
-        })))
+        })
     }
 
-    /// The "also online" choice, for an enabled modification the catalog
-    /// lets stay in official mode.
-    fn online_option(&self, id: &'static str, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let allowed = self.status.catalog.iter().any(|d| d.id == id && d.official);
-        let mode = self.mode(id);
-        if !allowed || mode == Mode::Off { return None }
+    /// A modification: what it does and where it is on.
+    fn mod_card(&self, id: &'static str, sign: AnyElement, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let report = self.status.modifications.iter().find(|m| m.id == id && m.status != "applied");
+        let failed = report.filter(|_| self.status.applied && Mode::of(&self.entry(id)) != Mode::Off);
+        let waiting = self.changed(id) || (self.status.pending && self.mode(id) != Mode::Off && failed.is_none());
+        let on = self.mode(id) != Mode::Off;
+        panel(p).relative().px(px(16.)).py(px(14.)).gap(px(12.)).children(self.spotlight.glow(id, 11.))
+            .child(div().flex().flex_wrap().items_center().gap(px(12.))
+                .child(div().size(px(46.)).flex().flex_none().items_center().justify_center().rounded_full().bg(look.panel).shadow(Scale(0.6).raised(look, 7.)).child(div().when(!on, |d| d.opacity(0.5)).child(sign)))
+                .child(div().flex_1().min_w(px(180.))
+                    .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                        .child(div().relative().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(self.title(id)).children(self.spotlight.wave(id)))
+                        .when_some(failed, |d, r| d.child(kit::badge(t(if r.status == "incompatible" { "gameMods.state.incompatible" } else { "gameMods.state.failed" }), p.danger_soft, p.danger)))
+                        .when(waiting, |d| d.child(tag(t("gameMods.state.waiting"), false, p))))
+                    .child(div().mt(px(2.)).text_size(px(12.)).line_height(px(16.)).text_color(p.muted).child(t(&format!("gameMods.{id}.description")))))
+                .child(self.mode_choice(id, look, p, cx)))
+            .children(report.filter(|r| !r.message.is_empty()).map(|r| div().text_size(px(12.)).text_color(p.danger).child(r.message.clone())))
+    }
+
+    fn boosters_card(&self, sign: AnyElement, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
         let busy = self.running.is_some();
-        let online = mode == Mode::Online;
-        Some(div().mt(px(12.)).pl(px(32.)).flex().flex_col()
-            .child(kit::checkbox(SharedString::from(format!("{id}-online")), online, t("gameMods.online"), p).when(!busy, |d| d.on_click(cx.listener(move |this, _, _, cx| {
-                this.modes.insert(id.into(), if online { Mode::Local } else { Mode::Online });
-                this.notice = None;
-                cx.notify();
-            }))))
-            .when(online, |d| d.child(div().text_size(px(12.)).text_color(p.muted).child(t("gameMods.onlineHint")))))
-    }
-
-    /// The title row of a modification.
-    fn header(&self, id: &'static str, glyph: &'static str, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let on = self.mode(id) != Mode::Off;
-        let failed = self.status.modifications.iter().find(|m| m.id == id && m.status != "applied").filter(|_| self.status.applied && Mode::of(&self.entry(id)) != Mode::Off);
-        div().flex().items_center().gap(px(12.))
-            .child(icon(glyph, 20., if on { p.brand } else { p.muted }))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                .child(div().flex().items_center().gap(px(8.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(p.ink).child(self.title(id)))
-                    .when_some(failed, |d, r| d.child(kit::badge(t(if r.status == "incompatible" { "gameMods.state.incompatible" } else { "gameMods.state.failed" }), p.danger_soft, p.danger))))
-                .child(div().text_size(px(13.)).text_color(p.muted).child(t(&format!("gameMods.{id}.description")))))
-            .child(self.switch(id, p, cx))
-    }
-
-    fn error_line(&self, id: &str, p: &Palette) -> Option<Div> {
-        self.status.modifications.iter().find(|m| m.id == id && m.status != "applied" && !m.message.is_empty())
-            .map(|r| div().mt(px(10.)).text_size(px(12.)).text_color(p.danger).child(r.message.clone()))
-    }
-
-    fn simple_card(&self, id: &'static str, glyph: &'static str, p: &Palette, cx: &mut Context<Self>) -> Div {
-        card(p).child(self.header(id, glyph, p, cx)).children(self.online_option(id, p, cx)).children(self.error_line(id, p))
-    }
-
-    fn boosters_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let id = "boosters";
-        let on = self.mode(id) != Mode::Off;
-        let counts: Vec<i64> = forms::text(&self.counts, cx).split([',', ';', ' ']).filter_map(|s| s.trim().parse().ok()).collect();
-        let hidden = hidden_counts(&counts);
-        card(p)
-            .child(self.header(id, "pack-studio", p, cx))
-            .when(on, |d| d
-                .child(div().mt(px(16.)).flex().flex_wrap().gap(px(16.))
-                    .child(div().w(px(180.)).child(kit::field(t("gameMods.boosters.cards"), forms::input(&self.cards), None, p)))
-                    .child(div().flex_1().min_w(px(260.)).child(kit::field(t("gameMods.boosters.counts"), forms::input(&self.counts), Some(t("gameMods.boosters.countsHint")), p))))
-                .when(!hidden.is_empty(), |d| d.child(div().mt(px(10.)).text_size(px(12.)).text_color(p.warning).child(tf("gameMods.boosters.hidden", &[("counts", &join(&hidden))])))))
-            .children(self.error_line(id, p))
+        let name = |key: &str| div().flex_none().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(t(key));
+        let hidden = hidden_counts(&self.counts);
+        let chips = self.counts.iter().map(|count| {
+            let count = *count;
+            div().id(("count", count as usize)).h(px(28.)).pl(px(11.)).pr(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded_full().bg(p.surface_raised).font_family(look.font).text_size(px(14.)).font_weight(FontWeight::BOLD)
+                .child(format!("x{count}")).child(icon("x", 11., p.muted))
+                .when(!busy, |d| d.cursor_pointer().hover({ let c = p.surface_hover; move |s| s.bg(c) }).on_click(cx.listener(move |this, _, _, cx| {
+                    this.counts.retain(|c| *c != count);
+                    (this.notice, this.count_error) = (None, None);
+                    cx.notify();
+                })))
+        }).collect::<Vec<_>>();
+        let add = div().flex().flex_none().items_center().gap(px(6.))
+            .child(div().w(px(92.)).child(Input::new(&self.count_field).h(px(30.)).rounded_full().text_size(px(12.5))))
+            .child(round_button("add-count", "plus", t("gameMods.boosters.add"), 28., !busy, look).when(!busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.add_count(window, cx)))));
+        self.mod_card("boosters", sign, look, p, cx).when(self.mode("boosters") != Mode::Off, |d| d
+            .child(div().flex().flex_wrap().items_center().gap_x(px(28.)).gap_y(px(10.))
+                .child(div().flex().flex_none().items_center().gap(px(12.)).child(name("gameMods.boosters.cards")).child(self.cards_field.clone()))
+                .child(div().flex().flex_wrap().items_center().gap(px(7.)).child(name("gameMods.boosters.counts").mr(px(4.))).children(chips).child(add)))
+            .children(self.count_error.clone().map(|error| div().text_size(px(12.)).text_color(p.danger).child(error)))
+            .when(!hidden.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(p.warning).child(tf("gameMods.boosters.hidden", &[("counts", &join(&hidden))])))))
     }
 
     /// Asks for a model file and imports it; the imported model is chosen.
@@ -399,7 +407,7 @@ impl GameModsPage {
                 page.error.clear();
                 let before: Vec<String> = page.status.models.iter().map(|m| m.name.clone()).collect();
                 let path = path.to_string_lossy().to_string();
-                spawn_api(cx, &page.api, move |api| api.import_game_model(&path), move |page, result, _| {
+                spawn_api(cx, &page.api, move |api| api.import_game_model(&path), move |page: &mut Self, result, _| {
                     page.models_busy = false;
                     match result {
                         Ok(status) => {
@@ -420,13 +428,12 @@ impl GameModsPage {
         if self.models_busy || self.running.is_some() { return }
         self.models_busy = true;
         self.error.clear();
-        spawn_api(cx, &self.api, { let name = name.clone(); move |api| api.delete_game_model(&name) }, move |page, result, _| {
+        cx.notify();
+        spawn_api(cx, &self.api, { let name = name.clone(); move |api| api.delete_game_model(&name) }, move |page: &mut Self, result, _| {
             page.models_busy = false;
             match result {
                 Ok(status) => {
-                    if page.ai_model.as_ref().is_some_and(|(n, _)| *n == name) {
-                        page.ai_model = None;
-                    }
+                    if page.ai_model.as_ref().is_some_and(|(n, _)| *n == name) { page.ai_model = None }
                     page.status.models = status.models;
                 }
                 Err(error) => page.error = error.to_string(),
@@ -434,136 +441,123 @@ impl GameModsPage {
         });
     }
 
-    fn model_row(&self, index: usize, model: &GameModel, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn model_row(&self, index: usize, model: &GameModel, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = self.running.is_some() || self.models_busy;
-        let chosen = self.ai_model.as_ref().is_some_and(|(n, s)| *n == model.name && *s == model.sha256);
         let pick = (model.name.clone(), model.sha256.clone());
+        let chosen = self.ai_model.as_ref() == Some(&pick);
         let name = model.name.clone();
-        div().id(("game-model", index)).flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(8.)).border_1()
-            .border_color(if chosen { p.brand } else { p.line }).when(chosen, |d| d.bg(p.brand_soft))
+        let size = tf("gameMods.customBattleAI.size", &[("mb", &format!("{:.1}", model.size as f64 / 1_048_576.0)), ("id", &&model.sha256[..12.min(model.sha256.len())])]);
+        div().id(("game-model", index)).flex().items_center().gap(px(11.)).px(px(12.)).py(px(7.)).rounded(px(11.)).border_1()
+            .border_color(if chosen { p.brand } else { p.line })
             .when(!busy, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 this.ai_model = Some(pick.clone());
                 this.notice = None;
                 cx.notify();
             })))
-            .child(div().size(px(16.)).flex_none().rounded_full().border_1().border_color(if chosen { p.brand } else { p.control_border })
-                .flex().items_center().justify_center().when(chosen, |d| d.child(div().size(px(8.)).rounded_full().bg(p.brand))))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink).child(model.name.clone()))
-                .child(div().text_size(px(11.)).text_color(p.muted).child(tf("gameMods.customBattleAI.size", &[("mb", &format!("{:.1}", model.size as f64 / 1_048_576.0)), ("id", &&model.sha256[..12.min(model.sha256.len())])]))))
-            .child(kit::button(SharedString::from(format!("game-model-delete-{index}")), Kind::Quiet, t("gameMods.customBattleAI.delete"), Some("trash"), busy, p)
-                .when(!busy, |b| b.on_click(cx.listener(move |this, _, _, cx| this.delete_model(name.clone(), cx)))))
+            .child(div().size(px(20.)).flex().flex_none().items_center().justify_center().rounded_full()
+                .map(|d| if chosen { d.bg(cyan()).child(icon("check", 13., white())) } else { d.border_1().border_color(p.control_border) }))
+            .child(div().flex_1().min_w_0()
+                .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(model.name.clone()))
+                .child(div().truncate().text_size(px(11.5)).text_color(p.muted).child(size)))
+            .child(round_button(SharedString::from(format!("game-model-delete-{index}")), "trash", t("gameMods.customBattleAI.delete"), 28., !busy, look)
+                .when(!busy, |d| d.on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.delete_model(name.clone(), cx) }))))
     }
 
-    fn custom_ai_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let on = self.mode(CUSTOM_AI) != Mode::Off;
+    /// The custom battle AI: the models imported and the one the game gets.
+    fn custom_ai_card(&self, sign: AnyElement, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
         let busy = self.running.is_some() || self.models_busy;
-        let models = self.status.models.clone();
+        let models = &self.status.models;
         let missing = self.ai_model.as_ref().is_some_and(|(n, s)| !models.iter().any(|m| m.name == *n && m.sha256 == *s));
-        card(p)
-            .child(self.header(CUSTOM_AI, "brain", p, cx))
-            .when(on, |d| d
-                .child(div().mt(px(16.)).flex().flex_col().gap(px(8.))
-                    .when(models.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(p.muted).child(t("gameMods.customBattleAI.none"))))
-                    .children(models.iter().enumerate().map(|(i, m)| self.model_row(i, m, p, cx)))
-                    .when(missing, |d| d.child(div().text_size(px(12.)).text_color(p.warning).child(t("gameMods.customBattleAI.missing")))))
-                .child(div().mt(px(12.)).flex().items_center().gap(px(12.))
-                    .child(kit::button("game-model-import", Kind::Secondary, t("gameMods.customBattleAI.import"), Some("upload"), busy, p)
-                        .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.import_model(cx)))))
-                    .when(self.models_busy, |d| d.child(kit::spinner(16., p.muted)))
-                    .child(div().flex_1().text_size(px(12.)).text_color(p.muted).child(t("gameMods.customBattleAI.hint")))))
-            .children(self.error_line(CUSTOM_AI, p))
+        let rows: Vec<_> = models.iter().enumerate().map(|(i, m)| self.model_row(i, m, look, p, cx)).collect();
+        self.mod_card(CUSTOM_AI, sign, look, p, cx).when(self.mode(CUSTOM_AI) != Mode::Off, |d| d
+            .child(div().flex().flex_col().gap(px(8.)).children(rows)
+                .when(models.is_empty(), |d| d.child(div().text_size(px(12.5)).text_color(p.muted).child(t("gameMods.customBattleAI.none"))))
+                .when(missing, |d| d.child(div().text_size(px(12.)).text_color(p.warning).child(t("gameMods.customBattleAI.missing")))))
+            .child(div().flex().items_center().gap(px(12.))
+                .child(kit::button("game-model-import", Kind::Secondary, t("gameMods.customBattleAI.import"), Some("upload"), busy, p)
+                    .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.import_model(cx)))))
+                .when(self.models_busy, |d| d.child(kit::spinner(16., p.muted)))
+                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(p.muted).child(t("gameMods.customBattleAI.hint")))))
     }
 
-    /// Fills the boosters fields from the saved settings.
-    fn sync_boosters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.entry("boosters").settings;
-        if let Some(cards) = settings.get("cards").and_then(Value::as_i64) {
-            forms::set_text(&self.cards, &cards.to_string(), window, cx);
+    /// What there is to install, what is being installed, or how it went.
+    fn render_changes(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let bar = || panel(p).flex_row().flex_wrap().items_center().gap(px(12.)).px(px(16.)).py(px(14.));
+        if let Some(action) = self.running {
+            let text = self.step.clone().unwrap_or_else(|| t(if action == Action::Apply { "gameMods.applying" } else { "gameMods.restoring" }));
+            return Some(bar().border_color(p.brand).text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(kit::spinner(18., p.brand)).child(text));
         }
-        if let Some(counts) = settings.get("packCounts").and_then(Value::as_array) {
-            let counts: Vec<i64> = counts.iter().filter_map(Value::as_i64).collect();
-            forms::set_text(&self.counts, &join(&counts), window, cx);
+        let changes = self.changes();
+        if changes == 0 && !self.status.pending {
+            return self.notice.clone().map(|notice| bar().text_size(px(13.)).child(div().size(px(20.)).flex().flex_none().items_center().justify_center().rounded_full().bg(cyan()).child(icon("check", 13., white()))).child(div().flex_1().min_w_0().child(notice)));
         }
-    }
-
-    /// The emulator, its state and its actions.
-    fn device_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let busy = self.running.is_some() || !self.loaded;
-        let modified = self.status.applied || self.status.device.is_some();
-        let name = if self.status.serial.is_empty() { t("gameMods.device.none") } else { self.device_name(&self.status.serial) };
-        card(p).child(div().flex().flex_wrap().items_center().gap(px(12.))
-            .child(icon("smartphone", 20., p.ink))
-            .child(div().flex_1().min_w(px(200.)).flex().flex_col().gap(px(2.))
-                .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(p.ink).child(name))
-                .child(div().text_size(px(13.)).text_color(p.muted).child(t(if modified { "gameMods.device.modified" } else { "gameMods.device.original" }))))
-            .child(kit::button("game-mods-restore", Kind::Secondary, t("gameMods.restore"), Some("rotate-ccw"), busy || !modified, p)
-                .when(!busy && modified, |b| b.on_click(cx.listener(|this, _, _, cx| this.restore(cx))))))
-    }
-
-    /// The changes to apply, right under the modifications, shown only when
-    /// there are some.
-    fn changes_bar(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let changes = self.changes(cx);
-        if changes == 0 && !self.status.pending { return None }
-        let busy = self.running.is_some() || !self.loaded;
         let device = self.device_name(&self.status.serial);
         let title = match changes {
             0 => tf("gameMods.bar.pending", &[("device", &device)]),
             1 => tf("gameMods.bar.one", &[("device", &device)]),
             n => tf("gameMods.bar.many", &[("count", &n), ("device", &device)]),
         };
-        Some(div().flex().flex_wrap().items_center().gap(px(12.)).p(px(16.)).rounded(px(10.)).border_1().border_color(p.brand).bg(p.panel)
-            .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(2.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).text_color(p.ink).child(title))
+        Some(bar().border_color(p.brand)
+            .child(div().flex_1().min_w(px(220.))
+                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().text_size(px(12.)).text_color(p.muted).child(t("gameMods.bar.note"))))
-            .when(changes > 0, |d| d.child(kit::button("game-mods-cancel", Kind::Quiet, t("gameMods.cancel"), None, busy, p)
-                .when(!busy, |b| b.on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))))
-            .child(kit::button("game-mods-apply", Kind::Primary, t("gameMods.apply"), Some("check"), busy, p)
-                .when(!busy, |b| b.on_click(cx.listener(|this, _, _, cx| this.apply(cx))))))
+            .when(changes > 0, |d| d.child(kit::button("game-mods-cancel", Kind::Quiet, t("gameMods.cancel"), None, false, p).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))))
+            .child(kit::button("game-mods-apply", Kind::Primary, t("gameMods.apply"), Some("download"), !self.loaded, p).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
     }
 }
 
 /// The model chosen in saved custom battle AI settings.
-fn saved_model(entry: Option<&GameModEntry>) -> Option<(String, String)> {
-    let settings = &entry?.settings;
-    let name = settings.get("model").and_then(Value::as_str).filter(|s| !s.is_empty())?;
-    let sha = settings.get("sha256").and_then(Value::as_str).unwrap_or_default();
-    Some((name.to_string(), sha.to_string()))
-}
-
-fn card(p: &Palette) -> Div {
-    div().p(px(20.)).rounded(px(10.)).border_1().border_color(p.line).bg(p.panel).flex().flex_col()
+fn saved_model(entry: &GameModEntry) -> Option<(String, String)> {
+    let text = |key: &str| entry.settings.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some((text("model"), text("sha256"))).filter(|(name, _)| !name.is_empty())
 }
 
 impl Render for GameModsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        if self.loaded && !self.synced {
-            self.synced = true;
-            self.sync_boosters(window, cx);
-        }
-        let progress = self.running.map(|action| {
-            let text = self.step.clone().unwrap_or_else(|| t(if action == Action::Apply { "gameMods.applying" } else { "gameMods.restoring" }));
-            div().flex().items_center().gap(px(10.)).p(px(12.)).rounded(px(8.)).bg(p.surface_soft).text_size(px(13.))
-                .child(kit::spinner(16., p.muted)).child(text)
-        });
-        let cards: Vec<Div> = self.status.catalog.clone().iter().filter_map(|d| match d.id.as_str() {
-            "boosters" => Some(self.boosters_card(&p, cx)),
-            "darkMode" => Some(self.simple_card("darkMode", "moon", &p, cx)),
-            "autoBattle" => Some(self.simple_card("autoBattle", "swords", &p, cx)),
-            CUSTOM_AI => Some(self.custom_ai_card(&p, cx)),
+        let look = Look::new(&p, game_icons::font(cx));
+        if self.loaded { self.spotlight.advance(window) }
+        let cards = self.cards;
+        self.cards_field.update(cx, |field, cx| field.show(cards, CARD_STEPS, cx));
+        let modified = self.status.applied || self.status.device.is_some();
+        let page = div().size_full().flex().flex_col().bg(p.paper).text_color(p.ink).child(plain_header(t("gameMods.title"), TITLE, div(), &look, &p));
+
+        let width = (kit::width(cx) - kit::sidebar_width(cx) - 56.).clamp(600., 900.);
+
+        let sprite = |name: &str, stand_in: &str| emblem(name, stand_in, 34., &self.api.base, &look).into_any_element();
+        let mods: Vec<Div> = self.status.catalog.iter().filter_map(|d| match d.id.as_str() {
+            "boosters" => Some(self.boosters_card(icon("pack-studio", 24., look.soft).into_any_element(), &look, &p, cx)),
+            "darkMode" => Some(self.mod_card("darkMode", icon("moon", 22., look.soft).into_any_element(), &look, &p, cx)),
+            "autoBattle" => Some(self.mod_card("autoBattle", sprite("home_icn_battle_single", "swords"), &look, &p, cx)),
+            CUSTOM_AI => Some(self.custom_ai_card(icon("brain", 22., look.soft).into_any_element(), &look, &p, cx)),
             _ => None,
         }).collect();
-        let bar = self.changes_bar(&p, cx);
-        div().id("game-mods").size_full().overflow_y_scroll().child(div().max_w(px(960.)).mx_auto().p(px(32.)).flex().flex_col().gap(px(16.))
-            .child(kit::heading(t("gameMods.title"), &p))
-            .child(div().text_size(px(14.)).text_color(p.muted).child(t("gameMods.intro")))
-            .child(self.device_card(&p, cx))
-            .when(!self.error.is_empty(), |d| d.child(div().p(px(12.)).rounded(px(8.)).border_1().border_color(p.danger_line).bg(p.danger_soft).text_color(p.danger).child(self.error.clone())))
-            .when_some(self.notice.clone(), |d, notice| d.child(div().p(px(12.)).rounded(px(8.)).bg(p.brand_soft).text_color(p.brand_dark).child(notice)))
-            .children(cards)
-            .when_some(bar, |d, bar| d.child(bar))
-            .when_some(progress, |d, progress| d.child(progress)))
+        let restore = (modified && self.running.is_none()).then(|| div().id("game-mods-restore").self_end().text_size(px(12.)).text_color(p.muted).underline().cursor_pointer()
+            .hover({ let c = p.danger; move |s| s.text_color(c) }).child(t("gameMods.restore")).on_click(cx.listener(|this, _, _, cx| this.restore(cx))));
+        let list = div().w(px(width)).mx_auto().py(px(PAGE_MARGIN)).flex().flex_col().gap(px(12.))
+            .when(!self.error.is_empty(), |d| d.child(error_box(&self.error)))
+            .when(self.loaded && self.status.serial.is_empty(), |d| d.child(panel(&p).text_size(px(13.)).text_color(p.muted).child(t("gameMods.device.none"))))
+            .when(!self.loaded && self.error.is_empty(), |d| d.child(div().py(px(40.)).flex().justify_center().child(kit::spinner(18., p.muted))))
+            .children(mods).children(self.render_changes(&p, cx)).children(restore);
+        page.child(div().id("game-mods").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.spotlight.scroll).child(list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{count_problem, hidden_counts};
+
+    #[test]
+    fn only_counts_the_game_tells_apart_are_added() {
+        assert_eq!(count_problem(50, &[15]), None);
+        // Up to 10 is the game's own, 10x and a number that starts another would
+        // play the wrong animation.
+        for value in [0, 10, 100, 15, 1, 155, 10_000] { assert!(count_problem(value, &[15]).is_some(), "{value}") }
+        assert!(count_problem(15, &[150]).is_some());
+    }
+
+    #[test]
+    fn a_count_hides_the_official_one_it_starts_with() {
+        assert_eq!(hidden_counts(&[15, 50, 250]), [2, 5]);
     }
 }

@@ -141,15 +141,20 @@ func (s startupTradeServer) SavePreMessageV1(ctx context.Context, request *api.T
 }
 
 func (s startupTradeServer) GetPreMessageV1(ctx context.Context, request *api.TradeGetPreMessageV1_Types_Request) (*api.TradeGetPreMessageV1_Types_Response, error) {
+	current, err := currentPlayer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	playerID := request.GetPlayerId()
 	if playerID == "" {
-		current, err := currentPlayer(ctx)
-		if err != nil {
-			return nil, err
-		}
 		playerID = current.ID
 	}
 	state, err := s.players.TradeState(ctx, playerID)
+	if err != nil {
+		if _, ok := simulatedProfile(ctx, s.wonder, current.ID, playerID); ok {
+			state, err = store.DefaultTradeState(time.Now()), nil
+		}
+	}
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "trade profile not found")
 	}

@@ -14,7 +14,7 @@ func trophyActionProgress(definition catalog.Trophy, progress map[actionTarget]i
 	case 9:
 		key = ActionPackOpenTotal
 	case 11:
-		key = 8 // FEED_CHALLENGED
+		key = ActionWonderPick
 	case 36:
 		key = ActionCardGetDexTotal
 	case 12:

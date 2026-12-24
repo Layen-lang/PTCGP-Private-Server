@@ -33,6 +33,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/provision"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/servercmd"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 )
 
 //go:embed app-icon.svg
@@ -122,7 +123,8 @@ func runPanel(args []string) {
 			return packlab.Limits{PackCounts: l.PackCounts, MaxCards: l.MaxCards}
 		})
 		handler.SetGameMods(prepared)
-		administration, err := admin.New(player.New(state, master), handler, slog.Default(), admin.WithCatalogVersion(prepared.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packs), admin.WithImages(images), admin.WithDeviceTrafficHistory(handler.TrafficHistory))
+		players := player.New(state, master)
+		administration, err := admin.New(players, handler, slog.Default(), admin.WithCatalogVersion(prepared.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packs), admin.WithWonderPicks(wonderpick.New(state, master, players, packs)), admin.WithImages(images), admin.WithDeviceTrafficHistory(handler.TrafficHistory))
 		if err != nil {
 			return err
 		}

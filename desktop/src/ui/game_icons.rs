@@ -75,6 +75,10 @@ const GLYPHS: &[Glyph] = &[
     glyph("battle", "shield", "cmn_pict_battle_off", Turn::None, 1.12),
     glyph("versus", "swords", "cmn_pict_battle_on", Turn::None, 1.12),
     glyph("showcase", "image", "cmn_pict_social_collection", Turn::None, 1.12),
+    glyph("wonder", "dices", "cmn_pict_feed", Turn::None, 1.12),
+    glyph("clock", "clock", "cmn_pict_time", Turn::None, 1.12),
+    glyph("zoom-in", "zoom-in", "cmn_pict_detail", Turn::None, 1.12),
+    glyph("circle-question-mark", "circle-question-mark", "cmn_pict_help", Turn::None, 1.12),
     glyph("items", "sparkles", "cmn_pict_item", Turn::None, 1.12),
 ];
 
@@ -108,7 +112,40 @@ fn icon_directory(root: &Path) -> Option<PathBuf> {
 }
 
 /// The imported sprite file of a glyph, when it is available.
-fn sprite_file(glyph: &Glyph) -> Option<PathBuf> {
+fn sprite_file(glyph: &Glyph) -> Option<PathBuf> { picture(glyph.sprite) }
+
+/// The game's interface font, or the application's until it is imported.
+pub fn font(cx: &gpui_kit::App) -> &'static str {
+    static LOADED: Mutex<bool> = Mutex::new(false);
+    const FONT: &str = "TPC Gill Sans Nova";
+    let Ok(mut loaded) = LOADED.lock() else { return "Segoe UI" };
+    if !*loaded {
+        // The sprite lookup keeps the folder of the active generation.
+        picture("");
+        let folder = STATE.get().and_then(|s| s.lock().ok()?.directory.as_ref()?.parent().map(|ui| ui.join("fonts")));
+        let files: Vec<_> = ["TPC_GillSansNovaMedium", "TPC_GillSansNovaBold"].iter()
+            .filter_map(|name| std::fs::read(folder.as_ref()?.join(format!("{name}.otf"))).ok()).map(|file| std::borrow::Cow::Owned(without_line_gap(file))).collect();
+        *loaded = files.len() == 2 && cx.text_system().add_fonts(files).is_ok();
+    }
+    if *loaded { FONT } else { "Segoe UI" }
+}
+
+/// The game's fonts declare a line gap as tall as their letters, which the
+/// game ignores and Windows adds above every line: it is set to zero.
+fn without_line_gap(mut font: Vec<u8>) -> Vec<u8> {
+    let long = |font: &[u8], at: usize| font.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let tables = font.get(4..6).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    for record in (0..tables).map(|i| 12 + 16 * i) {
+        // `lineGap` of the horizontal header, `sTypoLineGap` of the metrics.
+        let field = match font.get(record..record + 4) { Some(b"hhea") => 8, Some(b"OS/2") => 72, _ => continue };
+        let Some(at) = long(&font, record + 8).map(|table| table + field) else { continue };
+        if let Some(gap) = font.get_mut(at..at + 2) { gap.fill(0) }
+    }
+    font
+}
+
+/// The file of an imported sprite drawn with its own colors.
+pub fn picture(sprite: &str) -> Option<PathBuf> {
     let mut state = STATE.get()?.lock().ok()?;
     if state.checked.is_none_or(|at| at.elapsed() >= REFRESH) {
         state.checked = Some(Instant::now());
@@ -117,8 +154,19 @@ fn sprite_file(glyph: &Glyph) -> Option<PathBuf> {
             .map(|entries| entries.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".png").map(str::to_owned)).collect())
             .unwrap_or_default();
     }
-    if !state.sprites.contains(glyph.sprite) { return None }
-    Some(state.directory.as_ref()?.join(format!("{}.png", glyph.sprite)))
+    if !state.sprites.contains(sprite) { return None }
+    Some(state.directory.as_ref()?.join(format!("{sprite}.png")))
+}
+
+/// Address of an imported sprite resized by the panel, for the smallest
+/// drawings: the application would show a large picture jagged.
+pub fn small_picture(sprite: &str, base: &str) -> Option<String> { sized_picture(sprite, base, 48) }
+
+/// The same at another width, from 48 to 480 pixels.
+pub fn sized_picture(sprite: &str, base: &str, width: u32) -> Option<String> {
+    picture(sprite)?;
+    let token = base64(format!("ui/icons/{sprite}.png").as_bytes()).replace('+', "-").replace('/', "_");
+    Some(format!("{base}/assets/image/{}?w={width}", token.trim_end_matches('=')))
 }
 
 /// The data generation holding a sprite file (`generations/<key>/images/images/ui/icons`).
@@ -189,6 +237,23 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"\x89PNG\xff"), "iVBOR/8=");
+    }
+
+    #[test]
+    fn line_gaps_are_removed() {
+        // Two tables of 80 bytes full of ones, after their records.
+        let mut font = b"OTTO\x00\x02\0\0\0\0\0\0".to_vec();
+        for (tag, offset) in [(b"OS/2", 44u32), (b"hhea", 124)] {
+            font.extend(tag);
+            font.extend([0; 4]);
+            font.extend(offset.to_be_bytes());
+            font.extend(80u32.to_be_bytes());
+        }
+        font.resize(204, 1);
+        let patched = without_line_gap(font.clone());
+        let changed: Vec<usize> = (0..204).filter(|&i| patched[i] != font[i]).collect();
+        assert_eq!(changed, [44 + 72, 44 + 73, 124 + 8, 124 + 9]);
+        assert_eq!(without_line_gap(b"short".to_vec()), b"short");
     }
 
     #[test]

@@ -1,5 +1,51 @@
 [
  {
+  "output": "ui/fonts/TPC_GillSansNovaBold.otf",
+  "category": "fonts",
+  "source": "TPC_GillSansNovaBold",
+  "address": "Common/Font_bundles",
+  "content": "e07a0c083ebd8f60"
+ },
+ {
+  "output": "ui/fonts/TPC_GillSansNovaMedium.otf",
+  "category": "fonts",
+  "source": "TPC_GillSansNovaMedium",
+  "address": "Common/Font_bundles",
+  "content": "e07a0c083ebd8f60"
+ },
+ {
+  "output": "ui/icons/cmn_icn_stamina_challenge.png",
+  "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 248,
+   "y": 634,
+   "width": 123,
+   "height": 106,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 5,
+   "top": 10
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/cmn_icn_stamina_challenge_br.png",
+  "source": "sactx-3-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 443,
+   "y": 717,
+   "width": 112,
+   "height": 92,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 8,
+   "top": 18
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
   "output": "ui/icons/cmn_pict_arrow.png",
   "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
   "crop": {
@@ -192,6 +238,22 @@
   "content": "c3fc0ba118d032e0"
  },
  {
+  "output": "ui/icons/cmn_pict_detail.png",
+  "source": "sactx-3-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 329,
+   "y": 384,
+   "width": 98,
+   "height": 98,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 17,
+   "top": 17
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
   "output": "ui/icons/cmn_pict_download.png",
   "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
   "crop": {
@@ -224,10 +286,42 @@
   "content": "c3fc0ba118d032e0"
  },
  {
+  "output": "ui/icons/cmn_pict_feed.png",
+  "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 322,
+   "y": 243,
+   "width": 107,
+   "height": 107,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 13,
+   "top": 8
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
   "output": "ui/icons/cmn_pict_global.png",
   "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe",
   "crop": {
    "x": 891,
+   "y": 403,
+   "width": 106,
+   "height": 106,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 11,
+   "top": 11
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/cmn_pict_help.png",
+  "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 781,
    "y": 403,
    "width": 106,
    "height": 106,
@@ -416,6 +510,22 @@
   "content": "c3fc0ba118d032e0"
  },
  {
+  "output": "ui/icons/cmn_pict_time.png",
+  "source": "sactx-2-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 839,
+   "y": 576,
+   "width": 106,
+   "height": 106,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 11,
+   "top": 11
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
   "output": "ui/icons/cmn_pict_trash.png",
   "source": "sactx-3-1024x1024-ASTC 4x4-Common-41e458fe",
   "crop": {
@@ -430,5 +540,309 @@
   },
   "address": "Common/UI/Textures/Common_bundles",
   "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/feed_img_bg_lucky.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-pack_feed-9a3a43a7",
+  "crop": {
+   "x": 497,
+   "y": 768,
+   "width": 256,
+   "height": 256,
+   "canvasWidth": 256,
+   "canvasHeight": 256,
+   "left": 0,
+   "top": 0
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/feed_img_sticker_001.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-pack_feed-9a3a43a7",
+  "crop": {
+   "x": 0,
+   "y": 9,
+   "width": 628,
+   "height": 102,
+   "canvasWidth": 628,
+   "canvasHeight": 102,
+   "left": 0,
+   "top": 0
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/feed_img_sticker_003.png",
+  "source": "sactx-1-1024x512-ASTC 5x5-pack_feed-9a3a43a7",
+  "crop": {
+   "x": 0,
+   "y": 410,
+   "width": 628,
+   "height": 102,
+   "canvasWidth": 628,
+   "canvasHeight": 102,
+   "left": 0,
+   "top": 0
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/cmn_icn_rarity_01.png",
+  "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 633,
+   "y": 765,
+   "width": 71,
+   "height": 91,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 29,
+   "top": 19
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/cmn_icn_rarity_02.png",
+  "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 376,
+   "y": 933,
+   "width": 94,
+   "height": 91,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 17,
+   "top": 18
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/cmn_icn_rarity_03.png",
+  "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 0,
+   "y": 399,
+   "width": 108,
+   "height": 75,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 10,
+   "top": 26
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/cmn_icn_rarity_04.png",
+  "source": "sactx-4-1024x1024-ASTC 4x4-Common-41e458fe",
+  "crop": {
+   "x": 238,
+   "y": 196,
+   "width": 82,
+   "height": 94,
+   "canvasWidth": 128,
+   "canvasHeight": 128,
+   "left": 23,
+   "top": 17
+  },
+  "address": "Common/UI/Textures/Common_bundles",
+  "content": "c3fc0ba118d032e0"
+ },
+ {
+  "output": "ui/icons/battle_result_mvp.png",
+  "source": "sactx-2-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 0,
+   "y": 677,
+   "width": 356,
+   "height": 347,
+   "canvasWidth": 384,
+   "canvasHeight": 384,
+   "left": 14,
+   "top": 19
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_multiple.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 458,
+   "y": 333,
+   "width": 129,
+   "height": 135,
+   "canvasWidth": 149,
+   "canvasHeight": 149,
+   "left": 10,
+   "top": 9
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_multiple_event.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 543,
+   "y": 92,
+   "width": 112,
+   "height": 127,
+   "canvasWidth": 149,
+   "canvasHeight": 149,
+   "left": 19,
+   "top": 13
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_multiple_private.png",
+  "source": "sactx-1-512x512-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 0,
+   "y": 272,
+   "width": 103,
+   "height": 117,
+   "canvasWidth": 149,
+   "canvasHeight": 149,
+   "left": 30,
+   "top": 15
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_multiple_random.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 284,
+   "y": 78,
+   "width": 131,
+   "height": 117,
+   "canvasWidth": 152,
+   "canvasHeight": 149,
+   "left": 10,
+   "top": 16
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_multiple_rating.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 0,
+   "y": 296,
+   "width": 148,
+   "height": 128,
+   "canvasWidth": 164,
+   "canvasHeight": 149,
+   "left": 7,
+   "top": 9
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/home_icn_battle_single.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-home-938b86aa",
+  "crop": {
+   "x": 591,
+   "y": 223,
+   "width": 129,
+   "height": 134,
+   "canvasWidth": 149,
+   "canvasHeight": 149,
+   "left": 10,
+   "top": 10
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/rank_match_icn_rank_01.png",
+  "source": "sactx-2-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 266,
+   "y": 254,
+   "width": 224,
+   "height": 224,
+   "canvasWidth": 256,
+   "canvasHeight": 256,
+   "left": 16,
+   "top": 16
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/rank_match_icn_rank_02.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 0,
+   "y": 580,
+   "width": 444,
+   "height": 444,
+   "canvasWidth": 512,
+   "canvasHeight": 512,
+   "left": 34,
+   "top": 34
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/rank_match_icn_rank_03.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 0,
+   "y": 128,
+   "width": 444,
+   "height": 444,
+   "canvasWidth": 512,
+   "canvasHeight": 512,
+   "left": 34,
+   "top": 34
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/rank_match_icn_rank_04.png",
+  "source": "sactx-0-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 452,
+   "y": 580,
+   "width": 444,
+   "height": 444,
+   "canvasWidth": 512,
+   "canvasHeight": 512,
+   "left": 34,
+   "top": 34
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
+ },
+ {
+  "output": "ui/icons/rank_match_icn_rank_05.png",
+  "source": "sactx-2-1024x1024-ASTC 5x5-pve-d9230f57",
+  "crop": {
+   "x": 364,
+   "y": 690,
+   "width": 334,
+   "height": 334,
+   "canvasWidth": 384,
+   "canvasHeight": 384,
+   "left": 25,
+   "top": 25
+  },
+  "address": "Common/UI/Textures/_Others_bundles",
+  "content": "0d914d7b59a4b8c5"
  }
 ]

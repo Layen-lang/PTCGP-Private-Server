@@ -119,7 +119,7 @@ type pvpDeckCardRow struct {
 	PvpBotDeckID string
 }
 
-type pvpScheduleRow struct {
+type scheduleRow struct {
 	ScheduleID string
 	OpenAt     []json.RawMessage
 	CloseAt    []json.RawMessage
@@ -267,25 +267,9 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		data.BotGroups[row.PvpBotGroup] = append(data.BotGroups[row.PvpBotGroup], row.BotDeck)
 	}
 
-	schedules := map[string]pvpScheduleRow{}
-	scheduleRows, err := readLocalized[pvpScheduleRow](c, "Schedule.json")
+	window, err := c.scheduleWindows()
 	if err != nil {
 		return nil, err
-	}
-	for _, row := range scheduleRows {
-		schedules[row.ScheduleID] = row
-	}
-	window := func(id string) (time.Time, time.Time, bool, bool) {
-		row, ok := schedules[id]
-		if !ok {
-			return time.Time{}, time.Time{}, false, false
-		}
-		open, openErr := scheduleTime(row.OpenAt)
-		closeAt, closeErr := scheduleTime(row.CloseAt)
-		if openErr != nil || (closeErr != nil && !row.IsNoClose) {
-			return time.Time{}, time.Time{}, false, false
-		}
-		return open, closeAt, row.IsNoClose, true
 	}
 
 	bonuses := map[string][]int64{}
@@ -370,6 +354,31 @@ func (c *Catalog) loadPvp() (*PvpData, error) {
 		}
 	}
 	return data, nil
+}
+
+// scheduleWindows returns the lookup of Schedule.json: opening time, closing
+// time, whether it never closes, and whether the schedule exists.
+func (c *Catalog) scheduleWindows() (func(id string) (time.Time, time.Time, bool, bool), error) {
+	rows, err := readLocalized[scheduleRow](c, "Schedule.json")
+	if err != nil {
+		return nil, err
+	}
+	schedules := make(map[string]scheduleRow, len(rows))
+	for _, row := range rows {
+		schedules[row.ScheduleID] = row
+	}
+	return func(id string) (time.Time, time.Time, bool, bool) {
+		row, ok := schedules[id]
+		if !ok {
+			return time.Time{}, time.Time{}, false, false
+		}
+		open, openErr := scheduleTime(row.OpenAt)
+		closeAt, closeErr := scheduleTime(row.CloseAt)
+		if openErr != nil || (closeErr != nil && !row.IsNoClose) {
+			return time.Time{}, time.Time{}, false, false
+		}
+		return open, closeAt, row.IsNoClose, true
+	}, nil
 }
 
 // scheduleTime decodes the first element of a schedule time: a MessagePack

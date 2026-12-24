@@ -185,13 +185,17 @@ diagnostic: it needs a program update. A change of the rules bumps
 `image-index.json` and run `go test ./internal/gamerev`.
 
 The app's pictograms (`ui-icons` outputs, written to `ui/icons/`) are sprites
-of the game's shared UI atlas (`Common/UI/Textures/Common_bundles`). Their
+of the game's UI atlases (`Common_bundles` and `_Others_bundles` in
+`Common/UI/Textures`). Their
 plan items (`internal/gamerev/ui_icons.json`) add a `crop`: the sprite rectangle in the atlas page named by
 `source` (top-left origin), and its place on the sprite's original canvas.
 Several items share the atlas blob, which is read from the device once. The
 rectangles change whenever the game repacks its atlas: they are kept only
 while the atlas bundle is the one they were measured on. `desktop/src/ui/game_icons.rs` lists which
 sprite replaces which icon, and keeps the Lucide icon while a sprite is missing.
+The Wonder Pick page also draws some of them with their own colors, and plain
+shapes while they are missing. The same table lists the two interface fonts
+(`fonts` outputs, written to `ui/fonts/` as the game ships them).
 
 ## Verification performed during integration
 

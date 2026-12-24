@@ -347,13 +347,15 @@ func (d Deck) label() string {
 }
 
 type BattleStatus struct {
-	BattleID string    `json:"battleId"`
-	Mode     string    `json:"mode"`
-	Players  []string  `json:"players"`
-	Bot      bool      `json:"bot"`
-	Engine   string    `json:"engine,omitempty"`
-	Running  bool      `json:"running"`
-	Since    time.Time `json:"since"`
+	BattleID string   `json:"battleId"`
+	Mode     string   `json:"mode"`
+	Players  []string `json:"players"`
+	// PlayerIDs are the same players' accounts; a bot has none.
+	PlayerIDs []string  `json:"playerIds"`
+	Bot       bool      `json:"bot"`
+	Engine    string    `json:"engine,omitempty"`
+	Running   bool      `json:"running"`
+	Since     time.Time `json:"since"`
 }
 
 type OptionsSnapshot struct {
@@ -393,6 +395,7 @@ func (h *Hub) Status() Status {
 		for _, seat := range battle.Seats {
 			if seat != nil {
 				entry.Players = append(entry.Players, seat.Player.Nickname)
+				entry.PlayerIDs = append(entry.PlayerIDs, seat.Player.PlayerID)
 			}
 		}
 		if battle.Bot != nil {

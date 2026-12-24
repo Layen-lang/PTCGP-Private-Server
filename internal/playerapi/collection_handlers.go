@@ -88,6 +88,12 @@ func (s collectionServer) OtherListV1(ctx context.Context, request *api.Collecti
 		}
 	}
 	profile, err := s.players.Profile(ctx, targetID)
+	if errors.Is(err, store.ErrNotFound) {
+		// The game reads the showcases of every profile it opens.
+		if simulated, ok := simulatedProfile(ctx, s.wonder, current.ID, targetID); ok {
+			return &api.CollectionOtherListV1_Types_Response{Profile: profileSpine(simulated)}, nil
+		}
+	}
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "local profile not found")
 	}

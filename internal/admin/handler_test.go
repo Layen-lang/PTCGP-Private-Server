@@ -3,6 +3,7 @@ package admin
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -208,9 +209,19 @@ func TestJSONMutationsValidateCatalogAndGlobalPackRule(t *testing.T) {
 	if err != nil || rule.Mode != "illegal" || rule.ReturnPackCount != 2 || rule.Illegal.CardCount != 10 || !rule.Illegal.AllowDuplicates {
 		t.Fatalf("stored global pack rule=%+v err=%v", rule, err)
 	}
-	pool := request(handler, http.MethodPost, "/api/packs/pool", `{"CardCount":10,"ExpansionIDs":[],"Rarities":[],"CardKinds":[]}`, "", "")
-	if pool.Code != http.StatusOK || !strings.Contains(pool.Body.String(), `"Count":`) {
-		t.Fatalf("illegal pool=%d body=%s", pool.Code, pool.Body.String())
+	var sample struct {
+		Cards []struct{ ID, Name string }
+		Pool  int
+	}
+	drawn := request(handler, http.MethodPost, "/api/packs/sample", `{"PackID":"PACK_A","Rule":{"Mode":"illegal","ReturnPackCount":1,"Illegal":{"CardCount":7,"AllowDuplicates":true}}}`, "", "")
+	if err := json.Unmarshal(drawn.Body.Bytes(), &sample); err != nil || len(sample.Cards) != 7 || sample.Cards[0].Name == "" || sample.Pool == 0 {
+		t.Fatalf("sample=%d body=%s", drawn.Code, drawn.Body.String())
+	}
+	if saved, err := handler.packs.Rule(ctx); err != nil || saved.Illegal.CardCount != 10 {
+		t.Fatalf("a sample changed the rule: %+v %v", saved, err)
+	}
+	if unknown := request(handler, http.MethodPost, "/api/packs/sample", `{"PackID":"NOPE","Rule":{"Mode":"official"}}`, "", ""); unknown.Code != http.StatusBadRequest {
+		t.Fatalf("sample of an unknown pack=%d", unknown.Code)
 	}
 }
 
@@ -267,6 +278,16 @@ func TestAccountEditorCatalogsAndLifecycleEndpoints(t *testing.T) {
 	page := request(handler, http.MethodGet, "/api/catalog/card-browser?page=1", "", "", "")
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `"PageSize":100`) || !strings.Contains(page.Body.String(), `"Expansions"`) {
 		t.Fatalf("card page status=%d body=%s", page.Code, page.Body.String())
+	}
+	numbered := request(handler, http.MethodGet, "/api/catalog/card-browser?page=1&expansion=A1&sort=number", "", "", "")
+	var cards struct{ Items []struct{ Number string } }
+	if err := json.Unmarshal(numbered.Body.Bytes(), &cards); err != nil || len(cards.Items) < 3 {
+		t.Fatalf("numbered cards = %+v, %v", cards, err)
+	}
+	for i, card := range cards.Items {
+		if want := fmt.Sprintf("A1 %03d", i+1); card.Number != want {
+			t.Fatalf("card %d has number %q, want %q", i, card.Number, want)
+		}
 	}
 	resources := request(handler, http.MethodGet, "/api/catalog/resources", "", "", "")
 	if resources.Code != http.StatusOK || !strings.Contains(resources.Body.String(), "REVIVAL_CLOCK_100010") || !strings.Contains(resources.Body.String(), "TRADE_CHAGER_140010") {

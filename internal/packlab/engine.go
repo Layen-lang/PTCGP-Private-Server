@@ -172,6 +172,37 @@ func (e *Engine) Preview(ctx context.Context, input PreviewInput) (store.PackOpe
 	return store.PackOpening{PlayerID: input.PlayerID, PackID: pack.ID, Mode: rule.Mode, RequestedCount: input.RequestedCount, ReturnedCount: len(packs), Seed: seed, Free: rule.FreeOpenings, Packs: packs}, nil
 }
 
+// OnSale tells whether players can get a pack in the shop.
+func (e *Engine) OnSale(packID string) bool { return e.catalog.OnSale(packID) }
+
+// Sample draws one pack as a rule that is not saved would, and counts the
+// cards a nonstandard rule can give. An incomplete nonstandard rule gives no
+// card.
+func (e *Engine) Sample(rule store.PackRule, packID string) (cards []string, pool int, err error) {
+	pack, err := e.catalog.Pack(packID)
+	if err != nil {
+		return nil, 0, invalid("%v", err)
+	}
+	if rule.Mode == "illegal" {
+		pool = e.IllegalPoolSize(rule.Illegal)
+		if pool == 0 || (!rule.Illegal.AllowDuplicates && rule.Illegal.CardCount > pool) {
+			return nil, pool, nil
+		}
+	}
+	if err := e.validateRule(rule); err != nil {
+		return nil, 0, err
+	}
+	seed, err := seedFor(rule)
+	if err != nil {
+		return nil, 0, err
+	}
+	packs, err := e.draw(pack, rule, 1, seed)
+	if err != nil {
+		return nil, 0, err
+	}
+	return packs[0].Cards, pool, nil
+}
+
 // PreviewOfficial draws from the master-data probabilities while ignoring
 // Pack Lab overrides. Its per-player seed makes tutorial retries stable.
 func (e *Engine) PreviewOfficial(_ context.Context, input PreviewInput) (store.PackOpening, error) {
@@ -381,6 +412,17 @@ func (e *Engine) draw(pack catalog.Pack, rule store.PackRule, requested int, see
 		result = append(result, drawn)
 	}
 	return result, nil
+}
+
+// DrawOfficial draws one booster of a pack with its master-data
+// probabilities, whatever the pack rule says.
+func (e *Engine) DrawOfficial(packID string, rng *mathrand.Rand) ([]string, error) {
+	pack, err := e.catalog.Pack(packID)
+	if err != nil {
+		return nil, err
+	}
+	drawn, err := drawOfficial(pack, rng)
+	return drawn.Cards, err
 }
 
 func drawOfficial(pack catalog.Pack, rng *mathrand.Rand) (store.OpeningPack, error) {

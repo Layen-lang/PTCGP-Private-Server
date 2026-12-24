@@ -41,6 +41,8 @@ touching an official account.
 - Run different local profiles on several Android devices at the same time.
 - Keep official pack odds or force a table, rarity, exact composition, or
   custom nonstandard pack.
+- Use Wonder Pick in local mode, with simulated players, and choose the card
+  you will win or compose picks from the **Wonder Pick** page.
 - Inspect sanitized HTTP and gRPC traffic and follow launcher logs live.
 - Switch safely between the private server and the official service.
 - Receive updates automatically and install them from the control panel.

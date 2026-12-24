@@ -2,6 +2,7 @@ package assets
 
 import (
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -136,5 +137,46 @@ func TestResolverRejectsUnsafeIndexOutput(t *testing.T) {
 	}
 	if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "unsafe output") {
 		t.Fatalf("Open() error = %v", err)
+	}
+}
+
+func TestInterfaceIconsAreServedAndSmoothed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "ui", "icons"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.json"), []byte(`{"pk_10_000010_00":"cards/card.png"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Columns of one pixel, black then white: resized, they turn gray.
+	source := image.NewNRGBA(image.Rect(0, 0, 96, 96))
+	for y := range 96 {
+		for x := range 96 {
+			value := uint8(255 * (x % 2))
+			source.SetNRGBA(x, y, color.NRGBA{R: value, G: value, B: value, A: 255})
+		}
+	}
+	file, err := os.Create(filepath.Join(root, "ui", "icons", "star.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(png.Encode(file, source), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	target := "/assets/image/" + base64.RawURLEncoding.EncodeToString([]byte("ui/icons/star.png")) + "?w=48"
+	resolver.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+	icon, err := png.Decode(response.Body)
+	if err != nil || icon.Bounds().Dx() != 48 {
+		t.Fatalf("status = %d, %v", response.Code, err)
+	}
+	for x := range 48 {
+		if red, _, _, _ := icon.At(x, 20).RGBA(); red>>8 < 120 || red>>8 > 135 {
+			t.Fatalf("column %d is %d, want gray", x, red>>8)
+		}
 	}
 }

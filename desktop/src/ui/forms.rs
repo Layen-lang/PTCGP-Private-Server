@@ -85,10 +85,17 @@ pub struct Choice {
     pub label: SharedString,
     pub icon: Option<SharedString>,
     pub detail: Option<SharedString>,
+    /// Pictures before the label, all of one size.
+    pub pictures: Vec<Picture>,
+    pub picture_size: (f32, f32),
 }
 
+/// Address of an image served by the panel, or path of an application asset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture(pub String);
+
 impl Choice {
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self { Choice { value: value.into(), label: label.into(), icon: None, detail: None } }
+    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self { Choice { value: value.into(), label: label.into(), icon: None, detail: None, pictures: Vec::new(), picture_size: (0., 0.) } }
 
     /// Adds a leading icon and a muted second line to the dropdown row.
     pub fn described(mut self, icon: &str, detail: impl Into<SharedString>) -> Self {
@@ -96,16 +103,32 @@ impl Choice {
         self.detail = Some(detail.into()).filter(|d: &SharedString| !d.is_empty());
         self
     }
+
+    /// Adds pictures before the label, in the menu and once chosen.
+    pub fn pictured(mut self, pictures: Vec<Picture>, size: (f32, f32)) -> Self {
+        (self.pictures, self.picture_size) = (pictures, size);
+        self
+    }
+
+    fn picture_row(&self) -> Option<Div> {
+        let (width, height) = self.picture_size;
+        (!self.pictures.is_empty()).then(|| div().flex().flex_none().items_center()
+            .children(self.pictures.iter().map(|picture| img(SharedString::from(picture.0.clone())).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))))
+    }
 }
 
 impl SelectItem for Choice {
     type Value = SharedString;
     fn title(&self) -> SharedString { self.label.clone() }
     fn value(&self) -> &SharedString { &self.value }
+    fn display_title(&self) -> Option<AnyElement> {
+        self.picture_row().map(|pictures| div().flex().items_center().gap(px(8.)).min_w_0().child(pictures).child(div().truncate().child(self.label.clone())).into_any_element())
+    }
 
     fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         div().flex().items_center().gap(px(10.)).min_w_0()
+            .children(self.picture_row())
             .when_some(self.icon.clone(), |d, name| d.child(crate::ui::kit::icon(name.as_ref(), 16., muted)))
             .child(div().flex().flex_col().min_w_0()
                 .child(div().truncate().child(self.label.clone()))
@@ -123,6 +146,11 @@ pub type ChoiceState = Entity<SelectState<SearchableVec<Choice>>>;
 pub fn select_state(choices: Vec<Choice>, selected: &str, window: &mut Window, cx: &mut App) -> ChoiceState {
     let index = choices.iter().position(|c| c.value.as_ref() == selected).map(IndexPath::new);
     cx.new(|cx| SelectState::new(SearchableVec::new(choices), index, window, cx))
+}
+
+/// A select whose menu starts with a search field, for long lists.
+pub fn searchable_state(choices: Vec<Choice>, window: &mut Window, cx: &mut App) -> ChoiceState {
+    cx.new(|cx| SelectState::new(SearchableVec::new(choices), Some(IndexPath::new(0)), window, cx).searchable(true))
 }
 
 pub fn set_choices(state: &ChoiceState, choices: Vec<Choice>, selected: &str, window: &mut Window, cx: &mut App) {

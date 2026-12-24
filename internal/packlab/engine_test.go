@@ -2,8 +2,10 @@ package packlab
 
 import (
 	"context"
+	"errors"
 	mathrand "math/rand"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/catalog"
@@ -476,5 +478,31 @@ func TestGameModificationLimits(t *testing.T) {
 	}
 	if len(opening.Packs) != 10 || len(opening.Packs[0].Cards) != 11 {
 		t.Fatalf("official game: %d packs of %d cards, want 10 of 11", len(opening.Packs), len(opening.Packs[0].Cards))
+	}
+}
+
+func TestSampleFollowsTheRuleShown(t *testing.T) {
+	t.Parallel()
+	master, err := catalog.Open(testfixture.MasterData(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack, _ := firstDrawableProduct(t, master)
+	engine := New(nil, master)
+	seed := int64(7)
+	first, _, err := engine.Sample(store.PackRule{Mode: "official", FixedSeed: &seed}, pack.ID)
+	if err != nil || len(first) == 0 {
+		t.Fatalf("official sample = %v, %v", first, err)
+	}
+	if again, _, err := engine.Sample(store.PackRule{Mode: "official", FixedSeed: &seed}, pack.ID); err != nil || !slices.Equal(first, again) {
+		t.Fatalf("the same seed drew %v then %v (%v)", first, again, err)
+	}
+	// Too few cards for the filters: nothing is drawn, the pool says why.
+	rule := store.PackRule{Mode: "illegal", ReturnPackCount: 1, Illegal: store.IllegalPackRule{CardCount: 5, CardKinds: []string{"none"}}}
+	if cards, pool, err := engine.Sample(rule, pack.ID); err != nil || len(cards) != 0 || pool != 0 {
+		t.Fatalf("empty pool: %v, %d, %v", cards, pool, err)
+	}
+	if _, _, err := engine.Sample(store.PackRule{Mode: "rarity", Rarity: "NOPE"}, pack.ID); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("unknown rarity: %v", err)
 	}
 }

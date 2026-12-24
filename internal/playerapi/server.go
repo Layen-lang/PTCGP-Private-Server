@@ -21,6 +21,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/traffic"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/transport"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -55,7 +56,7 @@ func WithTraffic(recorder *traffic.Recorder) Option {
 type playerContextKey struct{}
 
 // NewGRPCServer constructs a gRPC server forced to use the Takasho codec.
-func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catalog.Catalog, logger *slog.Logger, strictMetadata bool, profile protocol.Profile, opts ...Option) (*grpc.Server, error) {
+func NewGRPCServer(players *player.Manager, packs *packlab.Engine, wonder *wonderpick.Engine, master *catalog.Catalog, logger *slog.Logger, strictMetadata bool, profile protocol.Profile, opts ...Option) (*grpc.Server, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -89,9 +90,9 @@ func NewGRPCServer(players *player.Manager, packs *packlab.Engine, master *catal
 	}
 	server := grpc.NewServer(serverOptions...)
 	api.RegisterSystemServer(server, service)
-	registerStartupReadServers(server, players)
-	registerStatefulReadServers(server, players, packs, master)
-	registerSupplementalServers(server, players, packs)
+	registerStartupReadServers(server, players, wonder)
+	registerStatefulReadServers(server, players, packs, wonder, master)
+	registerSupplementalServers(server, players, packs, wonder)
 	registerSimpleServers(server, players)
 	registerPvpServers(server, newPvpService(players, profile))
 	return server, nil

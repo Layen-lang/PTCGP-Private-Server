@@ -3,6 +3,7 @@ package playerapi
 import (
 	"context"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/testprofile"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/packlab"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	api "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/player_api"
+	feedpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/feed"
 	language "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/language"
 	playerstorage "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/player_storage"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/protocol"
@@ -58,7 +60,8 @@ func TestAuthorizeBootstrapAndUnknownMutation(t *testing.T) {
 	if err := players.SelectActive(context.Background(), chosen.ID); err != nil {
 		t.Fatal(err)
 	}
-	server, err := NewGRPCServer(players, packlab.New(state, master), master, slog.New(slog.NewTextHandler(io.Discard, nil)), true, testprofile.Baseline())
+	packs := packlab.New(state, master)
+	server, err := NewGRPCServer(players, packs, wonderpick.New(state, master, players, packs), master, slog.New(slog.NewTextHandler(io.Discard, nil)), true, testprofile.Baseline())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +211,36 @@ func TestAuthorizeBootstrapAndUnknownMutation(t *testing.T) {
 	}
 	if feedResponse.GetTimeline() == nil || feedResponse.GetTimeline().GetRenewAfter() == nil || feedResponse.GetChallengePower() == nil || feedResponse.GetChallengePower().GetLastAutoHealedAt() == nil {
 		t.Fatalf("feed response omitted required empty-state envelopes: %+v", feedResponse)
+	}
+	feeds := feedResponse.GetTimeline().GetSomeoneFeeds()
+	if len(feeds) == 0 || len(feeds[0].GetContents().GetCards()) != 5 || feeds[0].GetPackId() == "" || feeds[0].GetChallengeInfo().GetRemainingCount() != 1 {
+		t.Fatalf("simulated Wonder Picks are missing: %+v", feeds)
+	}
+	owner, err := api.NewPlayerProfileClient(conn).OtherPlayerProfileV1(ctx, &api.OtherPlayerProfileV1_Types_Request{PlayerId: feeds[0].GetPlayer().GetPlayerId()})
+	if err != nil || owner.GetProfile().GetProfileSpine().GetNickname() != feeds[0].GetPlayer().GetNickname() {
+		t.Fatalf("simulated player profile = %+v err=%v", owner, err)
+	}
+	showcases, err := api.NewCollectionClient(conn).OtherListV1(ctx, &api.CollectionOtherListV1_Types_Request{PlayerId: feeds[0].GetPlayer().GetPlayerId()})
+	if err != nil || showcases.GetProfile().GetPlayerId() != feeds[0].GetPlayer().GetPlayerId() {
+		t.Fatalf("simulated player showcases = %+v err=%v", showcases, err)
+	}
+	if message, err := api.NewTradeClient(conn).GetPreMessageV1(ctx, &api.TradeGetPreMessageV1_Types_Request{PlayerId: feeds[0].GetPlayer().GetPlayerId()}); err != nil || message.GetPreMessage().GetTradeMessageStanceId() == "" {
+		t.Fatalf("simulated player trade message = %+v err=%v", message, err)
+	}
+	pickRequest := &api.FeedChallengeV1_Types_Request{FeedType: feedpb.FeedType_FEED_TYPE_SOMEONE, FeedId: feeds[0].GetSomeoneFeedId(), ChallengeNum: 1, TransactionId: "wonder-pick"}
+	picked, err := api.NewFeedClient(conn).ChallengeV1(ctx, pickRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(picked.GetPickedCards()) != 1 || len(picked.GetUpdatedCardStocks()) != 1 || picked.GetChallengePower().GetAmount() != 4 || len(picked.GetItemAcquisitionResult().GetAcquiredItems().GetCardInstances()) != 1 || picked.GetItemAcquisitionResult().GetAcquiredItems().GetExps()[0].GetAmount() != 15 {
+		t.Fatalf("Wonder Pick response = %+v", picked)
+	}
+	retried, err := api.NewFeedClient(conn).ChallengeV1(ctx, pickRequest)
+	if err != nil || retried.GetPickedCards()[0].GetCardId() != picked.GetPickedCards()[0].GetCardId() || retried.GetChallengePower().GetAmount() != 4 {
+		t.Fatalf("retried Wonder Pick = %+v err=%v", retried, err)
+	}
+	if _, err := api.NewThankRewardClient(conn).SendV1(ctx, &api.ThankRewardSendV1_Types_Request{TargetPlayerId: feeds[0].GetPlayer().GetPlayerId(), RouteType: 2}); err != nil {
+		t.Fatalf("thanking a simulated player: %v", err)
 	}
 	preMessage, err := api.NewTradeClient(conn).GetPreMessageV1(ctx, &api.TradeGetPreMessageV1_Types_Request{PlayerId: authorize.GetPlayerId()})
 	if err != nil {

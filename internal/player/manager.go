@@ -33,6 +33,7 @@ const (
 	ActionPVETry                   int32 = 5
 	ActionPVEWon                   int32 = 6
 	ActionPackOpened               int32 = 7
+	ActionWonderPick               int32 = 8
 	ActionRentalDeckUse            int32 = 15
 	ActionFriendAdded              int32 = 16
 	ActionDeckCreated              int32 = 17
@@ -80,14 +81,6 @@ type CardExchangeInput struct {
 	CatalogID       string
 	Amount          int64
 	ResourceCardIDs []string
-}
-
-type FeedChallengeResult struct {
-	Entry  store.FeedEntry
-	Card   catalog.Card
-	State  store.ChallengeState
-	Replay bool
-	Drops  []CardDrop
 }
 
 type ShopPurchaseResult struct {
@@ -253,6 +246,19 @@ func (m *Manager) HomeSettings() catalog.HomeSettings { return m.catalog.HomeSet
 // PvpData is the master data used by local PvP.
 func (m *Manager) PvpData() (*catalog.PvpData, error)                  { return m.catalog.Pvp() }
 func (m *Manager) Players(ctx context.Context) ([]store.Player, error) { return m.state.Players(ctx) }
+
+// CardQuantities returns how many copies of each card a player has.
+func (m *Manager) CardQuantities(ctx context.Context, playerID string) (map[string]int64, error) {
+	stocks, err := m.state.CardStocks(ctx, playerID)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]int64, len(stocks))
+	for _, stock := range stocks {
+		result[stock.CardID] = stock.Quantity
+	}
+	return result, nil
+}
 
 // PlayerIconIDs returns the equipped profile icon of every player.
 func (m *Manager) PlayerIconIDs(ctx context.Context) (map[string]string, error) {
@@ -1777,71 +1783,8 @@ func (m *Manager) CardExchangeCounts(ctx context.Context, playerID string) ([]st
 	return m.state.CardExchangeCounts(ctx, playerID)
 }
 
-func (m *Manager) FeedEntries(ctx context.Context, playerID string) ([]store.FeedEntry, error) {
-	return m.state.FeedEntries(ctx, playerID, 16)
-}
-
 func (m *Manager) ChallengeState(ctx context.Context, playerID string) (store.ChallengeState, error) {
 	return m.state.ChallengeState(ctx, playerID)
-}
-
-// SnoopFeed validates a feed and reserves its challenge power.
-func (m *Manager) SnoopFeed(ctx context.Context, playerID, feedID string, cost int64) (store.ChallengeState, bool, error) {
-	entry, err := m.state.FeedEntry(ctx, feedID)
-	if err != nil || entry.OwnerID == playerID || len(entry.Cards) == 0 || time.Since(entry.CreatedAt) > store.FeedLifetime {
-		return store.ChallengeState{}, false, validation("feed is unavailable")
-	}
-	expectedCost := int64(1)
-	for _, cardID := range entry.Cards {
-		card, err := m.catalog.Card(cardID)
-		if err != nil {
-			return store.ChallengeState{}, false, err
-		}
-		expectedCost = max(expectedCost, feedChallengeCost(card.Rarity))
-	}
-	if cost != expectedCost {
-		return store.ChallengeState{}, false, validation("feed challenge power is %d, want %d", cost, expectedCost)
-	}
-	return m.state.BeginFeedSnoop(ctx, playerID, feedID, cost)
-}
-
-func (m *Manager) ChallengeFeed(ctx context.Context, playerID, feedID, transactionID string) (FeedChallengeResult, error) {
-	entry, err := m.state.FeedEntry(ctx, feedID)
-	if err != nil || entry.OwnerID == playerID || len(entry.Cards) == 0 || time.Since(entry.CreatedAt) > store.FeedLifetime {
-		return FeedChallengeResult{}, validation("feed is unavailable")
-	}
-	hash := fnv.New32a()
-	_, _ = hash.Write([]byte(playerID + ":" + feedID))
-	cardID := entry.Cards[int(hash.Sum32())%len(entry.Cards)]
-	card, err := m.catalog.Card(cardID)
-	if err != nil {
-		return FeedChallengeResult{}, err
-	}
-	cost := feedChallengeCost(card.Rarity)
-	state, replay, err := m.state.CommitFeedChallenge(ctx, playerID, feedID, transactionID, cardID, cost)
-	var drops []CardDrop
-	if err == nil && !replay {
-		if actionErr := m.state.AddAction(ctx, playerID, 8, "", 1, true); actionErr != nil {
-			return FeedChallengeResult{}, actionErr
-		}
-		if drops, err = m.RecordCardAcquisitions(ctx, playerID, map[string]int64{cardID: 1}); err != nil {
-			return FeedChallengeResult{}, err
-		}
-	}
-	return FeedChallengeResult{Entry: entry, Card: card, State: state, Replay: replay, Drops: drops}, err
-}
-
-func feedChallengeCost(rarity int) int64 {
-	switch {
-	case rarity >= 600:
-		return 4
-	case rarity == 400 || rarity == 500:
-		return 3
-	case rarity == 300:
-		return 2
-	default:
-		return 1
-	}
 }
 
 func (m *Manager) HealChallengePower(ctx context.Context, playerID string, chargers map[string]int64, pokeGoldAmount int64) (store.ChallengeState, error) {

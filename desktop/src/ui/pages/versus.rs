@@ -1,35 +1,50 @@
-//! Versus: local PvP between the devices in local mode. The page answers
-//! three questions: can I play now, what is happening, and what happened.
-//! Settings are folded at the bottom; a profile's ranked points and event
-//! wins are edited in Accounts.
+//! Versus: local PvP between the devices in local mode. The battle being
+//! played is shown like an arena, above the players and the modes; the last
+//! battles are beside it. A profile's ranked points and event wins are edited
+//! in Accounts.
 
-use crate::api::{AndroidDevice, Api, PlayerSummary, PvpEngine, PvpSettings, PvpView};
+use crate::api::{AndroidDevice, Api, PlayerSummary, PvpBattle, PvpEngine, PvpHistoryEntry, PvpSettings, PvpView};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
 use crate::ui::device;
-use crate::ui::forms;
-use crate::ui::kit::{self, icon, pal, Kind};
+use crate::ui::game_icons;
+use crate::ui::game_look::*;
+use crate::ui::kit::{self, icon, pal};
+use crate::ui::number_field::{NumberChanged, NumberField, Steps};
 use crate::ui::tasks::spawn_api;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::HashMap;
 use std::time::Duration;
+
+/// Seconds a player waits before a bot comes, as the server accepts them.
+const DELAY: Steps = Steps::Range { min: 3, max: 120, step: 5 };
+
+/// The modes, with the game's icon and whether one player is enough.
+const MODES: [(&str, &str, bool); 4] = [
+    ("random", "home_icn_battle_multiple_random", false), ("private", "home_icn_battle_multiple_private", false),
+    ("ranked", "home_icn_battle_multiple_rating", true), ("event", "home_icn_battle_multiple_event", false),
+];
 
 pub struct VersusPage {
     api: Api,
     view: PvpView,
     loaded: bool,
-    settings_synced: bool,
-    settings_open: bool,
     active: bool,
     busy: bool,
+    /// The settings changed again while they were being saved.
+    unsaved: bool,
     error: String,
     poll_error: String,
-    notice: Option<String>,
     profiles: Vec<PlayerSummary>,
     devices: Vec<AndroidDevice>,
-    delay: Entity<InputState>,
+    /// Ranks of the players shown, by account, and what they were read for.
+    ranks: HashMap<String, (i64, i64)>,
+    ranks_for: (Vec<String>, usize),
+    delay: Entity<NumberField>,
     _poll: Task<()>,
+    _delay: Subscription,
 }
 
 /// Ranked rank as the game names it, e.g. "Poké Ball 2".
@@ -42,9 +57,7 @@ pub fn rank_label(main: i64, sub: i64) -> String {
 
 fn mode_label(mode: &str) -> String { t(&format!("versus.mode.{mode}")) }
 
-fn integer(field: &Entity<InputState>, min: i64, max: i64, cx: &App) -> Option<i64> {
-    forms::text(field, cx).trim().parse().ok().filter(|v| (min..=max).contains(v))
-}
+fn mode_icon(mode: &str) -> &'static str { MODES.iter().find(|m| m.0 == mode).map_or("home_icn_battle_multiple", |m| m.1) }
 
 /// Seconds since an RFC 3339 time, if it parses.
 fn seconds_since(time: &str) -> Option<i64> {
@@ -65,6 +78,14 @@ fn matches_serial(device: &AndroidDevice, serial: &str) -> bool {
     device.serial == serial || device.aliases.as_ref().map(|a| a.iter().any(|x| x == serial)).unwrap_or(false)
 }
 
+/// "3:24", like the game's battle clock.
+fn clock(seconds: i64) -> String { format!("{}:{:02}", seconds / 60, seconds % 60) }
+
+fn length(entry: &PvpHistoryEntry) -> Option<i64> {
+    let at = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+    Some((at(&entry.finished_at)? - at(&entry.started_at)?).num_seconds().max(0))
+}
+
 /// Why a battle ended without a normal finish, in words.
 fn reason_label(reason: &str) -> Option<String> {
     let key = match reason {
@@ -79,6 +100,7 @@ fn reason_label(reason: &str) -> Option<String> {
 }
 
 /// What the page can tell the player about playing now.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Readiness {
     Unavailable,
     NoGame,
@@ -86,23 +108,37 @@ enum Readiness {
     Ready,
 }
 
+/// Someone in the arena, or a free place.
+#[derive(Clone, Default)]
+struct Fighter {
+    name: String,
+    picture: String,
+    /// Main and sub rank.
+    rank: Option<(i64, i64)>,
+    detail: String,
+    bot: bool,
+}
+
+/// What the arena shows: two sides and what is between them.
+struct Scene {
+    sides: [Option<Fighter>; 2],
+    icon: &'static str,
+    title: String,
+    clock: Option<String>,
+    state: Option<(String, bool)>,
+    detail: String,
+}
+
 impl VersusPage {
     pub fn new(api: Api, profiles: Vec<PlayerSummary>, devices: Vec<AndroidDevice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let delay = cx.new(|cx| NumberField::new(["sooner", "later"], DELAY, window, cx));
+        let sub = cx.subscribe(&delay, |this: &mut Self, _, event: &NumberChanged, cx| {
+            let settings = PvpSettings { bot_delay_seconds: event.0, ..this.view.settings.clone() };
+            this.save_settings(settings, cx);
+        });
         let mut page = VersusPage {
-            api,
-            view: PvpView::default(),
-            loaded: false,
-            settings_synced: false,
-            settings_open: false,
-            active: true,
-            busy: false,
-            error: String::new(),
-            poll_error: String::new(),
-            notice: None,
-            profiles,
-            devices,
-            delay: forms::text_state("15", "15", window, cx),
-            _poll: Task::ready(()),
+            api, view: PvpView::default(), loaded: false, active: true, busy: false, unsaved: false, error: String::new(), poll_error: String::new(), profiles, devices,
+            ranks: HashMap::new(), ranks_for: Default::default(), delay, _poll: Task::ready(()), _delay: sub,
         };
         page.start(cx);
         page
@@ -130,46 +166,63 @@ impl VersusPage {
             let Ok(live) = this.update(cx, |page, cx| {
                 match result {
                     Ok(view) => {
-                        page.view = view;
+                        // A choice being saved is newer than this answer.
+                        let settings = if page.busy { page.view.settings.clone() } else { view.settings.clone() };
+                        page.view = PvpView { settings, ..view };
                         page.poll_error.clear();
                         page.loaded = true;
+                        page.show_delay(cx);
+                        page.read_ranks(cx);
                     }
                     Err(error) => page.poll_error = error.to_string(),
                 }
-                // Waiting times move even when the state does not.
                 cx.notify();
                 page.active
             }) else { return };
             if !live { return }
-            background.timer(Duration::from_secs(2)).await;
-        });
-    }
-
-    fn save_settings(&mut self, settings: PvpSettings, cx: &mut Context<Self>) {
-        if self.busy || !self.loaded { return }
-        self.busy = true;
-        self.error.clear();
-        self.notice = None;
-        spawn_api(cx, &self.api, move |api| api.save_pvp_settings(&settings), |page, result, _| {
-            page.busy = false;
-            match result {
-                Ok(settings) => {
-                    page.view.settings = settings;
-                    page.notice = Some(t("versus.settingsSaved"));
-                }
-                Err(error) => page.error = error.to_string(),
+            // The clocks move between two answers.
+            for _ in 0..2 {
+                background.timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() { return }
             }
         });
     }
 
-    fn save_delay(&mut self, cx: &mut Context<Self>) {
-        let Some(delay) = integer(&self.delay, 3, 120, cx) else {
-            self.error = t("versus.delayInvalid");
-            return;
-        };
-        let mut settings = self.view.settings.clone();
-        settings.bot_delay_seconds = delay;
-        self.save_settings(settings, cx);
+    fn show_delay(&mut self, cx: &mut Context<Self>) {
+        let seconds = self.view.settings.bot_delay_seconds;
+        self.delay.update(cx, |field, cx| field.show(seconds, DELAY, cx));
+    }
+
+    /// Reads the ranks of the accounts shown, again after each battle.
+    fn read_ranks(&mut self, cx: &mut Context<Self>) {
+        let launched = self.view.engines.iter().filter_map(|e| self.account_on(&e.serial)).map(|p| p.id.clone());
+        let mut ids: Vec<String> = launched.chain(self.view.battles.iter().flat_map(|b| b.player_ids.clone())).filter(|id| self.profile(id).is_some()).collect();
+        ids.sort();
+        ids.dedup();
+        let wanted = (ids, self.view.history.len());
+        if wanted == self.ranks_for { return }
+        self.ranks_for = wanted.clone();
+        spawn_api(cx, &self.api, move |api| {
+            Ok(wanted.0.into_iter().filter_map(|id| { let season = api.player_pvp(&id).ok()?.season?; Some((id, (season.main_rank, season.sub_rank))) }).collect::<Vec<_>>())
+        }, |page: &mut Self, result, _| if let Ok(ranks) = result { page.ranks.extend(ranks) });
+    }
+
+    fn save_settings(&mut self, settings: PvpSettings, cx: &mut Context<Self>) {
+        if !self.loaded { return }
+        self.view.settings = settings.clone();
+        cx.notify();
+        if self.busy { self.unsaved = true; return }
+        self.busy = true;
+        self.error.clear();
+        spawn_api(cx, &self.api, move |api| api.save_pvp_settings(&settings), |page: &mut Self, result, cx| {
+            page.busy = false;
+            if std::mem::take(&mut page.unsaved) { return page.save_settings(page.view.settings.clone(), cx) }
+            match result {
+                Ok(settings) => page.view.settings = settings,
+                Err(error) => page.error = error.to_string(),
+            }
+            page.show_delay(cx);
+        });
     }
 
     fn device_name(&self, serial: &str) -> String {
@@ -179,208 +232,240 @@ impl VersusPage {
         }
     }
 
+    fn profile(&self, id: &str) -> Option<&PlayerSummary> { self.profiles.iter().find(|p| p.id == id) }
+
     /// The account launched on a device, if any.
-    fn account_on(&self, serial: &str) -> Option<String> {
+    fn account_on(&self, serial: &str) -> Option<&PlayerSummary> {
         let device = self.devices.iter().find(|d| matches_serial(d, serial));
-        self.profiles.iter().find(|p| p.in_use_on.as_deref().map(|on| on == serial || device.map(|d| matches_serial(d, on)).unwrap_or(false)).unwrap_or(false))
-            .map(|p| p.display_name.clone())
+        self.profiles.iter().find(|p| p.in_use_on.as_deref().is_some_and(|on| on == serial || device.is_some_and(|d| matches_serial(d, on))))
     }
 
+    fn fighter(&self, id: &str, name: &str, device: &str) -> Fighter {
+        let profile = self.profile(id);
+        let device = if device.is_empty() { profile.and_then(|p| p.in_use_on.as_deref()).unwrap_or_default() } else { device };
+        Fighter {
+            name: if name.is_empty() { self.player_name(id) } else { name.to_owned() },
+            picture: profile.map(|p| p.profile_image_url.clone()).unwrap_or_default(),
+            rank: self.ranks.get(id).copied(),
+            detail: if device.is_empty() { String::new() } else { self.device_name(device) },
+            bot: id.starts_with("bot:"),
+        }
+    }
+
+    fn bot() -> Fighter { Fighter { name: t("versus.bot"), bot: true, ..Default::default() } }
+
     fn player_name(&self, id: &str) -> String {
-        if id.starts_with("sparring-") {
-            return t("versus.sparring");
-        }
-        if let Some(deck) = id.strip_prefix("bot:") {
-            return tf("versus.bot", &[("deck", &deck)]);
-        }
-        self.profiles.iter().find(|p| p.id == id).map(|p| p.display_name.clone()).unwrap_or_else(|| id.to_string())
+        if id.starts_with("sparring-") { return t("versus.sparring") }
+        if id.starts_with("bot:") { return t("versus.bot") }
+        self.profile(id).map(|p| p.display_name.clone()).unwrap_or_else(|| id.to_string())
     }
 
     fn readiness(&self) -> Readiness {
-        if !self.view.available {
-            return Readiness::Unavailable;
-        }
+        if !self.view.available { return Readiness::Unavailable }
         match self.view.engines.iter().filter(|e| e.connected).count() {
             0 => Readiness::NoGame,
             1 => Readiness::Solo,
             _ => Readiness::Ready,
         }
     }
-}
 
-fn card(p: &Palette) -> Div {
-    div().p(px(20.)).rounded(px(10.)).border_1().border_color(p.line).bg(p.panel).flex().flex_col()
-}
+    fn battle_scene(&self, battle: &PvpBattle) -> Scene {
+        let mut sides = battle.players.iter().take(if battle.bot { 1 } else { 2 }).enumerate()
+            .map(|(i, name)| self.fighter(battle.player_ids.get(i).map_or("", String::as_str), name, ""));
+        let first = sides.next();
+        let second = if battle.bot { Some(Self::bot()) } else { sides.next() };
+        Scene {
+            sides: [first, second],
+            icon: mode_icon(&battle.mode),
+            title: mode_label(&battle.mode),
+            clock: seconds_since(&battle.since).map(clock),
+            state: Some((t(if battle.running { "versus.running" } else { "versus.starting" }), battle.running)),
+            detail: if battle.bot || battle.engine.is_empty() { String::new() } else { tf("versus.hostedBy", &[("device", &self.device_name(&battle.engine))]) },
+        }
+    }
 
-fn row(p: &Palette) -> Div {
-    div().flex().items_center().gap(px(12.)).py(px(10.)).border_t_1().border_color(p.line).text_size(px(13.))
-}
+    /// The battle being played, else the search, else who could play.
+    fn scenes(&self) -> Vec<Scene> {
+        let mut scenes: Vec<Scene> = self.view.battles.iter().map(|battle| self.battle_scene(battle)).collect();
+        for entry in self.view.queue.iter().filter(|entry| !entry.matched) {
+            let waited = seconds_since(&entry.since);
+            let bot = entry.mode == "ranked" && self.view.settings.bots_enabled;
+            let left = self.view.settings.bot_delay_seconds - waited.unwrap_or(0);
+            scenes.push(Scene {
+                sides: [Some(self.fighter(&entry.player_id, &entry.nickname, &entry.device)), None],
+                icon: mode_icon(&entry.mode),
+                title: mode_label(&entry.mode),
+                clock: waited.map(clock),
+                state: Some((t("versus.searching"), false)),
+                detail: if !bot { String::new() } else if left > 0 { tf("versus.botIn", &[("seconds", &left)]) } else { t("versus.botSoon") },
+            });
+        }
+        if scenes.is_empty() {
+            let mut players = self.view.engines.iter().filter(|e| e.connected).map(|e| self.account_on(&e.serial).map_or_else(|| Fighter { name: self.device_name(&e.serial), ..Default::default() }, |p| self.fighter(&p.id, "", &e.serial)));
+            scenes.push(Scene { sides: [players.next(), players.next()], icon: "home_icn_battle_multiple", title: t("versus.idle"), clock: None, state: None, detail: t(if self.view.available { "versus.idleHint" } else { "versus.state.unavailable" }) });
+        }
+        scenes
+    }
 
-/// A row's two lines: a title and a muted detail.
-fn lines(title: impl Into<SharedString>, detail: impl Into<SharedString>, p: &Palette) -> Div {
-    div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title.into()))
-        .child(div().text_size(px(12.)).text_color(p.muted).truncate().child(detail.into()))
-}
+    fn face(&self, picture: &str, name: &str, bot: bool, size: f32, look: &Look, p: &Palette) -> Div {
+        let round = div().flex_none().rounded_full().shadow(Scale(size / 160.).raised(look, 8.));
+        if picture.is_empty() {
+            let glyph = if bot { "gamepad-2" } else { "user-round" };
+            return round.size(px(size)).flex().items_center().justify_center().bg(p.surface_raised).child(icon(glyph, size * 0.5, p.muted));
+        }
+        round.child(kit::avatar(name, picture, size, &self.api.base, p))
+    }
 
-fn card_title(title: String, p: &Palette) -> Div {
-    div().pb(px(8.)).text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(p.ink).child(title)
-}
+    fn rank_badge(&self, rank: (i64, i64), size: f32, look: &Look) -> Option<Div> {
+        (1..=5).contains(&rank.0).then(|| emblem(&format!("rank_match_icn_rank_0{}", rank.0), "award", size, &self.api.base, look))
+    }
 
-fn empty(text: String, p: &Palette) -> Div {
-    div().py(px(10.)).border_t_1().border_color(p.line).text_size(px(13.)).text_color(p.muted).child(text)
+    fn render_side(&self, side: &Option<Fighter>, size: f32, look: &Look, p: &Palette) -> Div {
+        let free = Fighter { name: t("versus.free"), ..Default::default() };
+        let fighter = side.as_ref().unwrap_or(&free);
+        let line = |text: String| div().max_w_full().truncate().text_size(px(12.)).text_color(p.muted).child(text);
+        div().flex_1().min_w_0().flex().flex_col().items_center().when(side.is_none(), |d| d.opacity(0.45))
+            .child(div().relative().child(self.face(&fighter.picture, &fighter.name, fighter.bot, size, look, p))
+                .children(fighter.rank.and_then(|rank| self.rank_badge(rank, size * 0.4, look)).map(|badge| badge.absolute().right(px(-size * 0.08)).bottom(px(-size * 0.05)))))
+            .child(div().mt(px(10.)).max_w_full().truncate().font_family(look.font).text_size(px(18.)).font_weight(FontWeight::BOLD).child(fighter.name.clone()))
+            .children(fighter.rank.map(|(main, sub)| line(rank_label(main, sub))))
+            .when(!fighter.detail.is_empty(), |d| d.child(line(fighter.detail.clone())))
+    }
+
+    fn render_arena(&self, scene: &Scene, look: &Look, p: &Palette) -> Div {
+        let k = Scale(0.56);
+        div().rounded(k.u(48.)).p(px(13.)).bg(look.panel).shadow(k.raised(look, 16.))
+            .child(div().rounded(k.u(40.)).min_h(px(236.)).px(px(16.)).py(px(18.)).shadow(k.sunk(look)).flex().items_center().gap(px(10.))
+                .child(self.render_side(&scene.sides[0], 100., look, p))
+                .child(div().w(px(210.)).flex_none().flex().flex_col().items_center().gap(px(5.)).text_center()
+                    .child(emblem(scene.icon, "versus", 78., &self.api.base, look))
+                    .child(div().font_family(look.font).text_size(px(17.)).line_height(px(21.)).font_weight(FontWeight::BOLD).child(scene.title.clone()))
+                    .children(scene.clock.clone().map(|clock| div().font_family(look.font).text_size(px(28.)).line_height(px(32.)).font_weight(FontWeight::MEDIUM).child(clock)))
+                    .children(scene.state.clone().map(|(state, lit)| tag(state, lit, p)))
+                    .when(!scene.detail.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(p.muted).child(scene.detail.clone()))))
+                .child(self.render_side(&scene.sides[1], 100., look, p)))
+    }
+
+    /// A device and who plays on it.
+    fn render_player(&self, serial: &str, engine: Option<&PvpEngine>, look: &Look, p: &Palette) -> Div {
+        let account = self.account_on(serial);
+        let (state, lit) = match engine {
+            None => ("versus.device.off", false),
+            Some(engine) if !engine.connected => ("versus.device.waiting", false),
+            _ if account.is_some_and(|a| self.view.battles.iter().any(|b| b.player_ids.contains(&a.id))) => ("versus.device.playing", true),
+            Some(_) => ("versus.device.ready", true),
+        };
+        let rank = account.and_then(|a| self.ranks.get(&a.id)).copied();
+        let device = self.device_name(serial);
+        let (name, detail) = match account { Some(account) => (account.display_name.clone(), device), None => (device, t("versus.device.noAccount")) };
+        panel(p).w_full().px(px(14.)).py(px(11.)).when(engine.is_none(), |d| d.opacity(0.6))
+            .child(div().flex().items_center().gap(px(11.))
+                .child(self.face(account.map_or("", |a| &a.profile_image_url), &name, false, 44., look, p))
+                .child(div().flex_1().min_w_0()
+                    .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(div().truncate().text_size(px(12.)).text_color(p.muted).child(detail)))
+                .children(rank.and_then(|rank| Some(div().flex_none().flex().flex_col().items_center().child(self.rank_badge(rank, 28., look)?)
+                    .child(div().text_size(px(10.5)).text_color(p.muted).child(rank_label(rank.0, rank.1))))))
+                .child(tag(t(state), lit, p)))
+    }
+
+    fn render_mode(&self, (mode, sprite, alone): (&'static str, &str, bool), look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let settings = &self.view.settings;
+        let open = match self.readiness() { Readiness::Ready => true, Readiness::Solo => alone && settings.bots_enabled, _ => false };
+        panel(p).w_full().h_full().px(px(14.)).py(px(11.)).gap(px(9.))
+            .child(div().flex().items_center().gap(px(11.))
+                .child(emblem(sprite, "versus", 42., &self.api.base, look).when(!open, |d| d.opacity(0.45)))
+                .child(div().flex_1().min_w_0()
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(mode_label(mode)))
+                    .child(div().text_size(px(11.5)).line_height(px(15.)).text_color(p.muted).child(t(&format!("versus.hint.{mode}")))))
+                .when(alone, |d| d.child(kit::switch("bots", settings.bots_enabled, p).on_click(cx.listener(|this, _, _, cx| {
+                    let settings = PvpSettings { bots_enabled: !this.view.settings.bots_enabled, ..this.view.settings.clone() };
+                    this.save_settings(settings, cx);
+                })))))
+            .when(alone && settings.bots_enabled, |d| d.child(div().flex().items_center().gap(px(10.))
+                .child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(t("versus.botDelay")))
+                .child(self.delay.clone())))
+    }
+
+    fn render_result(&self, index: usize, entry: &PvpHistoryEntry, look: &Look, p: &Palette) -> Stateful<Div> {
+        const FACE: f32 = 30.;
+        let side = |i: usize| {
+            let id = entry.players.get(i).cloned().unwrap_or_default();
+            let fighter = self.fighter(&id, "", "");
+            let won = !entry.winner.is_empty() && entry.winner == id;
+            // The game's laurel is drawn around the winner.
+            let laurel = emblem("battle_result_mvp", "trophy", FACE * 1.62, &self.api.base, look).absolute().left(px(-FACE * 0.31)).top(px(-FACE * 0.34));
+            let has_laurel = game_icons::picture("battle_result_mvp").is_some();
+            div().flex_1().min_w_0().flex().items_center().gap(px(13.)).when(i == 1, |d| d.flex_row_reverse())
+                .child(div().relative().flex_none().child(self.face(&fighter.picture, &fighter.name, fighter.bot, FACE, look, p)).when(won && has_laurel, |d| d.child(laurel)))
+                .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(if won { FontWeight::BOLD } else { FontWeight::MEDIUM }).child(fighter.name))
+                .when(!won && !entry.winner.is_empty(), |d| d.opacity(0.5))
+        };
+        let how = if entry.winner.is_empty() { t("versus.draw") } else { reason_label(&entry.reason).or(length(entry).map(clock)).unwrap_or_default() };
+        let ago = seconds_since(&entry.finished_at).map(|seconds| tf("versus.ago", &[("time", &duration(seconds))])).unwrap_or_default();
+        let label = mode_label(&entry.mode);
+        div().id(("result", index)).flex().items_center().gap(px(12.)).h(px(54.)).border_t_1().border_color(p.line)
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child(emblem(mode_icon(&entry.mode), "versus", 30., &self.api.base, look).mr(px(4.)))
+            .child(side(0)).child(div().flex_none().font_family(look.font).text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(p.muted).child("VS")).child(side(1))
+            .child(div().w(px(92.)).flex_none().flex().flex_col().items_end().text_size(px(11.5)).line_height(px(15.)).text_color(p.muted)
+                .child(div().truncate().child(how)).child(div().truncate().child(ago)))
+    }
 }
 
 impl Render for VersusPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        if self.loaded && !self.settings_synced {
-            self.settings_synced = true;
-            let delay = self.view.settings.bot_delay_seconds.to_string();
-            forms::set_text(&self.delay, &delay, window, cx);
+        let look = Look::new(&p, game_icons::font(cx));
+        let width = (kit::width(cx) - kit::sidebar_width(cx) - 56.).clamp(600., 1360.);
+        let page = div().size_full().flex().flex_col().bg(p.paper).text_color(p.ink).child(plain_header(t("versus.title"), TITLE, div(), &look, &p));
+        if !self.loaded && self.poll_error.is_empty() {
+            return page.child(div().py(px(60.)).flex().items_center().justify_center().gap(px(12.)).text_color(p.muted).child(kit::spinner(18., p.muted)).child(t("common.loading")));
         }
-        let view = self.view.clone();
-        let settings = view.settings.clone();
-        let busy = self.busy;
 
-        // Can I play now?
-        let (state_icon, state_color, title) = match self.readiness() {
-            Readiness::Unavailable => ("circle-x", p.danger, t("versus.state.unavailable")),
-            Readiness::NoGame => ("triangle-alert", p.warning, t("versus.state.noGame")),
-            Readiness::Solo => ("info", p.brand, t("versus.state.solo")),
-            Readiness::Ready => ("circle-check", p.brand, t("versus.state.ready")),
-        };
-        let ready = matches!(self.readiness(), Readiness::Ready);
-        let solo = matches!(self.readiness(), Readiness::Solo);
-        let mut pills: Vec<Div> = Vec::new();
-        if ready {
-            for mode in ["random", "private", "ranked", "event"] {
-                pills.push(kit::badge(mode_label(mode), p.brand_soft, p.brand_dark));
-            }
-        }
-        if ready || solo {
-            pills.push(if settings.bots_enabled {
-                kit::badge(tf("versus.botsAfter", &[("seconds", &settings.bot_delay_seconds)]), p.surface_soft, p.ink)
-            } else {
-                kit::badge(t("versus.botsOff"), p.surface_soft, p.muted)
-            });
-        }
-        let banner = card(&p).when(!self.loaded, |d| d.opacity(0.6))
-            .border_color(if ready || solo { p.brand } else if view.available { p.warning } else { p.danger_line })
-            .child(div().flex().flex_wrap().items_center().gap(px(10.))
-                .child(icon(state_icon, 20., state_color))
-                .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).mr(px(6.)).child(title))
-                .children(pills));
+        // Every device in local mode, then the others.
+        let engines = &self.view.engines;
+        let others = self.devices.iter().filter(|d| !engines.iter().any(|e| matches_serial(d, &e.serial)));
+        let players: Vec<Div> = engines.iter().map(|e| self.render_player(&e.serial, Some(e), &look, &p)).chain(others.map(|d| self.render_player(&d.serial, None, &look, &p))).collect();
+        let scenes: Vec<Div> = self.scenes().iter().map(|scene| self.render_arena(scene, &look, &p)).collect();
+        let modes: Vec<Div> = MODES.into_iter().map(|mode| self.render_mode(mode, &look, &p, cx)).collect();
+        // Side by side when there is room for both.
+        let wide = width >= 900.;
+        let column = if wide { (width * 0.6).floor() } else { width };
+        // Two tiles to a row, all of the same width.
+        let pairs = |tiles: Vec<Div>| div().flex().flex_wrap().gap(px(12.)).children(tiles.into_iter().map(|tile| div().w(px(((column - 12.) / 2.).floor())).child(tile)));
+        let title = |key: &str| div().pt(px(4.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(t(key));
+        let left = div().flex().flex_col().gap(px(12.)).children(scenes)
+            .child(if players.is_empty() { panel(&p).text_size(px(13.)).text_color(p.muted).child(t("versus.noDevice")) } else { pairs(players) })
+            .child(title("versus.modes"))
+            .child(pairs(modes));
+        let results: Vec<_> = self.view.history.iter().rev().take(20).enumerate().map(|(i, entry)| self.render_result(i, entry, &look, &p)).collect();
+        let right = panel(&p).px(px(16.)).pt(px(14.)).pb(px(8.))
+            .child(div().pb(px(10.)).font_family(look.font).text_size(px(18.)).font_weight(FontWeight::BOLD).child(t("versus.history")))
+            .when(results.is_empty(), |d| d.child(div().py(px(14.)).border_t_1().border_color(p.line).text_size(px(13.)).text_color(p.muted).child(t("versus.noHistory"))))
+            .children(results);
+        page.child(div().id("versus").flex_1().min_h_0().overflow_y_scroll().child(div().w(px(width)).mx_auto().py(px(PAGE_MARGIN)).flex().flex_col().gap(px(16.))
+            .children([&self.poll_error, &self.error].into_iter().filter(|e| !e.is_empty()).map(|e| error_box(e)))
+            .child(div().flex().gap(px(18.)).map(|d| if wide { d.items_start() } else { d.flex_col() })
+                .child(left.map(|d| if wide { d.w(px(column)).flex_none() } else { d }))
+                .child(right.map(|d| if wide { d.flex_1().min_w_0() } else { d })))))
+    }
+}
 
-        // Devices: every emulator in local mode, then the others.
-        let mut entries: Vec<(String, Option<PvpEngine>)> = view.engines.iter().map(|e| (e.serial.clone(), Some(e.clone()))).collect();
-        for found in &self.devices {
-            if !view.engines.iter().any(|e| matches_serial(found, &e.serial)) {
-                entries.push((found.serial.clone(), None));
-            }
-        }
-        let devices = card(&p).child(card_title(t("versus.devices"), &p))
-            .when(entries.is_empty(), |d| d.child(empty(t("versus.noDevice"), &p)))
-            .children(entries.iter().enumerate().map(|(i, (serial, engine))| {
-                let account = self.account_on(serial).map(|name| tf("versus.device.account", &[("name", &name)]));
-                let (detail, badge, muted) = match engine {
-                    None => (account.unwrap_or_default(), kit::badge(t("versus.device.off"), p.surface_soft, p.muted), true),
-                    Some(engine) if !engine.connected => (account.unwrap_or_else(|| t("versus.device.noAccount")), kit::badge(t("versus.device.waiting"), p.warning_soft, p.warning), false),
-                    Some(engine) if engine.battles > 0 => (account.unwrap_or_else(|| t("versus.device.noAccount")), kit::badge(tf("versus.device.hosting", &[("count", &engine.battles)]), p.brand, p.on_brand), false),
-                    Some(_) => (account.unwrap_or_else(|| t("versus.device.noAccount")), kit::badge(t("versus.device.canHost"), p.brand_soft, p.brand_dark), false),
-                };
-                row(&p).id(("device", i))
-                    .child(icon("smartphone", 18., if muted { p.muted } else { p.ink }))
-                    .child(lines(self.device_name(serial), detail, &p).when(muted, |d| d.text_color(p.muted)))
-                    .child(badge)
-            }));
+#[cfg(test)]
+mod tests {
+    use super::{clock, duration, length, PvpHistoryEntry};
 
-        // What is happening now?
-        let waiting: Vec<_> = view.queue.iter().filter(|q| !q.matched).cloned().collect();
-        let live = card(&p).child(card_title(t("versus.live"), &p))
-            .when(waiting.is_empty() && view.battles.is_empty(), |d| d.child(empty(t("versus.idle"), &p)))
-            .children(view.battles.iter().enumerate().map(|(i, battle)| {
-                let mut names = battle.players.clone();
-                if battle.bot {
-                    if let Some(last) = names.last_mut() { *last = tf("versus.bot", &[("deck", last)]) }
-                }
-                let opponents = if names.len() >= 2 { tf("versus.vs", &[("a", &names[0]), ("b", &names[1])]) } else { names.join("") };
-                let host = if battle.bot { t("versus.hostGame") } else if battle.engine.is_empty() { t("versus.hostPending") } else { tf("versus.hostedBy", &[("device", &self.device_name(&battle.engine))]) };
-                let mut detail = vec![mode_label(&battle.mode), host];
-                if let Some(secs) = seconds_since(&battle.since) { detail.push(tf("versus.since", &[("time", &duration(secs))])) }
-                let state = if battle.running { kit::badge(t("versus.running"), p.brand, p.on_brand) } else { kit::badge(t("versus.starting"), p.brand_soft, p.brand_dark) };
-                row(&p).id(("battle", i))
-                    .child(icon("versus", 18., p.brand))
-                    .child(lines(opponents, detail.join(" · "), &p))
-                    .child(state)
-            }))
-            .children(waiting.iter().enumerate().map(|(i, entry)| {
-                let name = if entry.nickname.is_empty() { self.player_name(&entry.player_id) } else { entry.nickname.clone() };
-                let mut detail = vec![mode_label(&entry.mode)];
-                if !entry.device.is_empty() { detail.push(self.device_name(&entry.device)) }
-                let waited = seconds_since(&entry.since);
-                if let Some(secs) = waited { detail.push(tf("versus.waiting", &[("time", &duration(secs))])) }
-                if entry.mode == "ranked" && settings.bots_enabled {
-                    let left = settings.bot_delay_seconds - waited.unwrap_or(0);
-                    detail.push(if left > 0 { tf("versus.botIn", &[("seconds", &left)]) } else { t("versus.botSoon") });
-                }
-                row(&p).id(("queue", i))
-                    .child(icon("search", 18., p.muted))
-                    .child(lines(tf("versus.searchingFor", &[("name", &name)]), detail.join(" · "), &p))
-                    .child(kit::badge(t("versus.searching"), p.surface_soft, p.muted))
-            }));
+    #[test]
+    fn times_are_short() {
+        assert_eq!([clock(5), clock(204), clock(3700)], ["0:05", "3:24", "61:40"]);
+        assert_eq!([duration(59), duration(600), duration(3720)], ["59 s", "10 min", "1 h 02"]);
+    }
 
-        // What happened?
-        let history = card(&p).child(card_title(t("versus.history"), &p))
-            .when(view.history.is_empty(), |d| d.child(empty(t("versus.noHistory"), &p)))
-            .children(view.history.iter().rev().take(20).enumerate().map(|(i, entry)| {
-                let names: Vec<String> = entry.players.iter().map(|id| self.player_name(id)).collect();
-                let opponents = if names.len() >= 2 { tf("versus.vs", &[("a", &names[0]), ("b", &names[1])]) } else { names.join("") };
-                let mut detail = vec![mode_label(&entry.mode)];
-                if let Some(reason) = reason_label(&entry.reason) { detail.push(reason) }
-                if let Some(secs) = seconds_since(&entry.finished_at) { detail.push(tf("versus.ago", &[("time", &duration(secs))])) }
-                let length = chrono::DateTime::parse_from_rfc3339(&entry.started_at).ok().zip(chrono::DateTime::parse_from_rfc3339(&entry.finished_at).ok())
-                    .map(|(start, end)| (end - start).num_seconds().max(0));
-                if let Some(secs) = length { detail.push(tf("versus.lasted", &[("time", &format!("{}:{:02}", secs / 60, secs % 60))])) }
-                let result = if entry.winner.is_empty() {
-                    kit::badge(t("versus.draw"), p.surface_soft, p.muted)
-                } else {
-                    kit::badge(tf("versus.winner", &[("name", &self.player_name(&entry.winner))]), p.brand_soft, p.brand_dark)
-                };
-                row(&p).id(("history", i))
-                    .child(icon(if entry.winner.is_empty() { "minus" } else { "trophy" }, 18., if entry.winner.is_empty() { p.muted } else { p.brand }))
-                    .child(lines(opponents, detail.join(" · "), &p))
-                    .child(result)
-            }));
-
-        // Settings, folded: they rarely change.
-        let open = self.settings_open;
-        let settings_card = card(&p)
-            .child(div().id("settings-fold").flex().items_center().gap(px(12.)).cursor_pointer()
-                .child(icon("settings", 18., p.muted))
-                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(t("versus.settings")))
-                .child(icon(if open { "chevron-up" } else { "chevron-down" }, 16., p.muted))
-                .on_click(cx.listener(|this, _, _, cx| { this.settings_open = !this.settings_open; cx.notify() })))
-            .when(open, |d| d
-                .child(row(&p).mt(px(12.)).justify_between()
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t("versus.bots")))
-                    .child(kit::switch("bots", settings.bots_enabled, &p).on_click(cx.listener(|this, _, _, cx| {
-                        let mut settings = this.view.settings.clone();
-                        settings.bots_enabled = !settings.bots_enabled;
-                        this.save_settings(settings, cx);
-                    }))))
-                .child(row(&p).items_end()
-                    .child(div().w(px(200.)).child(kit::field(t("versus.botDelay"), forms::input(&self.delay), None, &p)))
-                    .child(kit::button("save-delay", Kind::Secondary, t("common.apply"), Some("check"), busy, &p).on_click(cx.listener(|this, _, _, cx| this.save_delay(cx))))));
-
-        div().id("versus").size_full().overflow_y_scroll().child(div().max_w(px(960.)).mx_auto().p(px(32.)).flex().flex_col().gap(px(16.))
-            .child(kit::heading(t("versus.title"), &p))
-            .children([&self.poll_error, &self.error].into_iter().filter(|e| !e.is_empty()).map(|e| div().p(px(12.)).rounded(px(8.)).border_1().border_color(p.danger_line).bg(p.danger_soft).text_color(p.danger).child(e.clone())))
-            .when_some(self.notice.clone(), |d, notice| d.child(div().p(px(12.)).rounded(px(8.)).bg(p.brand_soft).text_color(p.brand_dark).child(notice)))
-            .child(banner)
-            .child(devices)
-            .child(live)
-            .child(history)
-            .child(settings_card))
+    #[test]
+    fn a_battle_lasts_from_its_start_to_its_end() {
+        let entry = |start: &str, end: &str| PvpHistoryEntry { started_at: start.into(), finished_at: end.into(), ..Default::default() };
+        assert_eq!(length(&entry("2026-12-24T14:00:00Z", "2026-12-24T14:06:12.5Z")), Some(372));
+        assert_eq!(length(&entry("", "2026-12-24T14:06:12Z")), None);
     }
 }

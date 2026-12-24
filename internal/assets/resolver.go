@@ -70,6 +70,15 @@ func Open(root string) (*Resolver, error) {
 		canonical[identifier] = rel
 		allowed[rel] = struct{}{}
 	}
+	// The interface pictograms are not in the index: they are named after
+	// their sprite.
+	icons, err := filepath.Glob(filepath.Join(abs, "ui", "icons", "*.png"))
+	if err != nil {
+		return nil, fmt.Errorf("list interface icons: %w", err)
+	}
+	for _, icon := range icons {
+		allowed["ui/icons/"+filepath.Base(icon)] = struct{}{}
+	}
 	return &Resolver{canonical: canonical, root: abs, allowed: allowed, cache: make(map[string]string), thumbs: make(map[string][]byte)}, nil
 }
 
@@ -185,17 +194,8 @@ func (r *Resolver) thumbnail(rel string, width int) ([]byte, error) {
 	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 		return nil, fmt.Errorf("invalid image dimensions")
 	}
-	height := max(1, bounds.Dy()*width/bounds.Dx())
-	destination := image.NewNRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		sy := bounds.Min.Y + y*bounds.Dy()/height
-		for x := 0; x < width; x++ {
-			sx := bounds.Min.X + x*bounds.Dx()/width
-			destination.SetNRGBA(x, y, color.NRGBAModel.Convert(source.At(sx, sy)).(color.NRGBA))
-		}
-	}
 	var buffer bytes.Buffer
-	if err := png.Encode(&buffer, destination); err != nil {
+	if err := png.Encode(&buffer, resize(source, width)); err != nil {
 		return nil, err
 	}
 	data := buffer.Bytes()
@@ -208,6 +208,33 @@ func (r *Resolver) thumbnail(rel string, width int) ([]byte, error) {
 	r.order = append(r.order, key)
 	r.thumbMu.Unlock()
 	return data, nil
+}
+
+// resize scales an image to a width. Every pixel is the mean of the source
+// pixels it covers, so small texts and thin lines stay readable.
+func resize(source image.Image, width int) *image.NRGBA {
+	bounds := source.Bounds()
+	height := max(1, bounds.Dy()*width/bounds.Dx())
+	destination := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		top := y * bounds.Dy() / height
+		bottom := max(top+1, (y+1)*bounds.Dy()/height)
+		for x := range width {
+			left := x * bounds.Dx() / width
+			right := max(left+1, (x+1)*bounds.Dx()/width)
+			// Color channels are already weighted by their opacity.
+			var r, g, b, a, count uint64
+			for sy := top; sy < bottom; sy++ {
+				for sx := left; sx < right; sx++ {
+					pr, pg, pb, pa := source.At(bounds.Min.X+sx, bounds.Min.Y+sy).RGBA()
+					r, g, b, a, count = r+uint64(pr), g+uint64(pg), b+uint64(pb), a+uint64(pa), count+1
+				}
+			}
+			mean := color.RGBA64{R: uint16(r / count), G: uint16(g / count), B: uint16(b / count), A: uint16(a / count)}
+			destination.SetNRGBA(x, y, color.NRGBAModel.Convert(mean).(color.NRGBA))
+		}
+	}
+	return destination
 }
 
 func cleanRelative(value string) (string, bool) {

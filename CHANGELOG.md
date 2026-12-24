@@ -4,6 +4,47 @@ All notable project changes are documented here. The first three version
 components identify the compatible game version; the fourth is the project
 revision for that game version.
 
+## [Unreleased]
+
+### Added
+
+- Wonder Pick in local mode, with its own **Wonder Pick** page. The list fills
+  like the official one: 12 picks renewed every 30 minutes and the last 4
+  expired ones, from your other accounts, the account's friends and simulated
+  players who open packs with the game's odds, plus Chansey and bonus picks.
+  The page looks like the game's screen, three picks to a row, with its icons,
+  banners, expansion logos and fonts. It decides the card that will be won,
+  composes a pick from 5 cards, removes or renews picks, and sets the chances
+  and free picks. The new pictures come from your installed game: the
+  application reads them once, the next time it prepares the game data.
+- Expired Wonder Picks stay in the game's list and can be restored.
+- **Custom battle AI** mod: a battle AI model imported on the Game Mods page
+  replaces the game's own, for solo opponents and the versus Auto button. It
+  is on in local mode only.
+
+### Changed
+
+- **Pack Studio** is a single page drawn like the game's screens instead of a
+  step-by-step assistant: a tile for each kind of draw, an example of what the
+  chosen pack would give, drawn again at each change, and the game's own names,
+  logos and rarity icons. Five chosen cards are picked on their own page and
+  can come from any expansion. The numbers of packs and cards can be typed,
+  and a link leads to the Giant openings mod, which scrolls into view and
+  lights up.
+- **Versus** shows the battle being played like an arena, with both players,
+  their rank and a clock, above the devices and the game's modes. The last
+  battles crown their winner, and the bots' settings sit on the ranked tile.
+- **Game Mods**: each mod is off, on in local mode or on everywhere, and the
+  numbers of packs of giant openings are added one by one.
+
+### Fixed
+
+- A Wonder Pick costs stamina for its rarest card, not for the card won, and
+  its experience follows that cost.
+- Wonder stamina that had been full for a while no longer refills at once
+  after a pick.
+- Small card pictures are smoother in the application.
+
 ## [1.8.1.7] - 2026-12-17
 
 ### Changed

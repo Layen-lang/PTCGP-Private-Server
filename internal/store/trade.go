@@ -76,11 +76,16 @@ func (s *Store) HealTradePower(ctx context.Context, playerID, chargerID string, 
 	return state, tx.Commit()
 }
 
+// DefaultTradeState is the state of a player who never traded.
+func DefaultTradeState(now time.Time) TradeState {
+	return TradeState{Power: tradePowerLimit, PowerUpdatedAt: now, MessageStanceID: "STANCE_ID_DESIRED_ONLY", MessageLanguage: 4}
+}
+
 func (s *Store) TradeState(ctx context.Context, playerID string) (TradeState, error) {
 	now := s.now().UTC()
 	state, err := scanTradeState(s.db.QueryRowContext(ctx, `SELECT power,power_updated_at,block_all,message_stance_id,message_language FROM player_trade_state WHERE player_id=?`, playerID))
 	if errors.Is(err, sql.ErrNoRows) {
-		state = TradeState{Power: tradePowerLimit, PowerUpdatedAt: now, MessageStanceID: "STANCE_ID_DESIRED_ONLY", MessageLanguage: 4}
+		state = DefaultTradeState(now)
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO player_trade_state(player_id,power,power_updated_at,block_all,message_stance_id,message_language) VALUES(?,?,?,?,?,?)`, playerID, state.Power, now.Unix(), 0, state.MessageStanceID, state.MessageLanguage); err != nil {
 			return TradeState{}, fmt.Errorf("initialize trade state: %w", err)
 		}

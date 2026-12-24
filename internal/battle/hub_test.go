@@ -3,6 +3,7 @@ package battle
 import (
 	"bytes"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -57,6 +58,25 @@ func TestRandomMatchingPairsTwoPlayers(t *testing.T) {
 		if got := hub.MatchingStatus(id); got != StatusEstablished {
 			t.Fatalf("%s status = %v, want established", id, got)
 		}
+	}
+}
+
+// The panel shows the accounts of a battle; a bot has none.
+func TestStatusNamesTheAccountsOfABattle(t *testing.T) {
+	hub, now := testHub(t)
+	hub.RequestMatching(testPlayer("a", "dev-a"), ModeCasualRandom, "")
+	hub.RequestMatching(testPlayer("b", "dev-b"), ModeCasualRandom, "")
+	battles := hub.Status().Battles
+	if len(battles) != 1 || !slices.Equal(battles[0].PlayerIDs, []string{"a", "b"}) || len(battles[0].Players) != 2 {
+		t.Fatalf("battles = %+v, want one between a and b", battles)
+	}
+	hub, now = testHub(t)
+	hub.RequestMatching(testPlayer("c", "dev-c"), ModeRank, "")
+	*now = now.Add(hub.options.BotDelay)
+	hub.MatchingStatus("c")
+	battles = hub.Status().Battles
+	if len(battles) != 1 || !battles[0].Bot || !slices.Equal(battles[0].PlayerIDs, []string{"c"}) || len(battles[0].Players) != 2 {
+		t.Fatalf("battles = %+v, want one between c and a bot", battles)
 	}
 }
 

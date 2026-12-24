@@ -17,6 +17,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/testfixture"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/testprofile"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/transport"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -238,7 +239,8 @@ func newTutorialTestServer(t *testing.T) (context.Context, *player.Manager, stri
 		t.Fatal(err)
 	}
 	listener := bufconn.Listen(1 << 20)
-	server, err := NewGRPCServer(players, packlab.New(state, master), master, slog.New(slog.NewTextHandler(io.Discard, nil)), true, testprofile.Baseline())
+	packs := packlab.New(state, master)
+	server, err := NewGRPCServer(players, packs, wonderpick.New(state, master, players, packs), master, slog.New(slog.NewTextHandler(io.Discard, nil)), true, testprofile.Baseline())
 	if err != nil {
 		state.Close()
 		t.Fatal(err)

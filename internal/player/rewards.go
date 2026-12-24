@@ -85,6 +85,16 @@ func (m *Manager) rewardChange(itemType int, itemID string, amount int64, packRo
 	return change, nil
 }
 
+// ItemChange converts one master-data item into the inventory change that
+// grants it. Packs are refused: they are presents, not held items.
+func (m *Manager) ItemChange(itemType int, itemID string, amount int64) (store.ShopInventoryChange, error) {
+	change, err := m.rewardChange(itemType, itemID, amount, 0)
+	if err == nil && change.Route != 0 {
+		return store.ShopInventoryChange{}, validation("item %q cannot be held", itemID)
+	}
+	return change, err
+}
+
 // asPresent sends a change to the present box instead of the inventory.
 func asPresent(change store.ShopInventoryChange, route int32) store.ShopInventoryChange {
 	change.Route = route

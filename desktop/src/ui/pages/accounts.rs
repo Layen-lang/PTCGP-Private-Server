@@ -1202,15 +1202,7 @@ impl AccountsPage {
     }
 }
 
-/// The account's profile icon, or its initial while the icon is unknown.
-fn avatar(player: &PlayerSummary, size: f32, p: &Palette, base: &str) -> Div {
-    let circle = div().size(px(size)).flex_none().rounded_full().overflow_hidden();
-    if !player.profile_image_url.is_empty() {
-        return circle.child(kit::remote_image(&player.profile_image_url, base, p));
-    }
-    circle.flex().items_center().justify_center().bg(rgb(0xDFE5DC)).text_color(rgb(0x315D50))
-        .text_size(px(size * 0.4)).font_weight(FontWeight::EXTRA_BOLD).child(player.display_name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
-}
+fn avatar(player: &PlayerSummary, size: f32, p: &Palette, base: &str) -> Div { kit::avatar(&player.display_name, &player.profile_image_url, size, base, p) }
 
 fn inventory_skeleton(rows: usize, p: &Palette) -> Div {
     div().max_w(px(1024.)).border_y_1().border_color(p.line).children((0..rows).map(|_| div().h(px(96.)).flex().items_center().gap(px(16.)).px(px(4.)).border_b_1().border_color(p.line)

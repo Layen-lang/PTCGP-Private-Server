@@ -3,6 +3,7 @@
 package catalog
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,14 +54,15 @@ const (
 )
 
 type Card struct {
-	ID               string
-	Name             string
-	Kind             CardKind
-	Rarity           int
-	PokemonTypes     []int32
-	TrainerType      int32
-	ExpansionIDs     []string
-	CollectionNumber int
+	ID           string
+	Name         string
+	Kind         CardKind
+	Rarity       int
+	PokemonTypes []int32
+	TrainerType  int32
+	ExpansionIDs []string
+	// Numbers holds the card's number in each expansion of ExpansionIDs.
+	Numbers []int
 }
 
 // Trophy contains the progression rule read from the immutable master data.
@@ -75,7 +77,9 @@ type Trophy struct {
 
 type Expansion struct {
 	ID, Name, LongName, SeriesID string
-	Promotion                    bool
+	// LogoAssetID names the logo image, which has one file per language.
+	LogoAssetID string
+	Promotion   bool
 }
 
 type Pack struct {
@@ -305,6 +309,9 @@ type Catalog struct {
 	pvpOnce                  sync.Once
 	pvp                      *PvpData
 	pvpErr                   error
+	wonderOnce               sync.Once
+	wonder                   *WonderPickData
+	wonderErr                error
 	root, locale, fallback   string
 	cards                    map[string]Card
 	expansions               map[string]Expansion
@@ -441,6 +448,20 @@ func (c *Catalog) PackProduct(id string) (PackProduct, error) {
 		return PackProduct{}, unknown("pack product", id)
 	}
 	return v, nil
+}
+
+// OnSale tells whether players can get a pack in the shop, special packs sold
+// for tickets included.
+func (c *Catalog) OnSale(packID string) bool {
+	if len(c.packs[packID].Products) > 0 {
+		return true
+	}
+	for _, product := range c.specialPackProducts {
+		if product.PackID == packID {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Catalog) SpecialPackProduct(id string) (SpecialPackProduct, error) {
@@ -794,6 +815,7 @@ type cardRow struct {
 }
 type expansionRow struct {
 	ExpansionID, NameMSID, LongNameMSID, SeriesID string
+	LogoAssetID                                   string
 	IsPromotion                                   bool
 }
 type collectionRow struct {
@@ -1049,19 +1071,20 @@ func (c *Catalog) load() error {
 		if r.ExpansionID == "" {
 			return fmt.Errorf("validate Expansion.json: empty identifier")
 		}
-		c.expansions[r.ExpansionID] = Expansion{ID: r.ExpansionID, Name: localized(r.NameMSID), LongName: localized(r.LongNameMSID), SeriesID: r.SeriesID, Promotion: r.IsPromotion}
+		name := localizedOr(r.NameMSID, r.ExpansionID)
+		c.expansions[r.ExpansionID] = Expansion{ID: r.ExpansionID, Name: name, LongName: localizedOr(r.LongNameMSID, name), SeriesID: r.SeriesID, LogoAssetID: r.LogoAssetID, Promotion: r.IsPromotion}
 	}
 	collections, err := readLocalized[collectionRow](c, "ExpansionCollectionNumber.json")
 	if err != nil {
 		return err
 	}
-	cardExpansions, numbers := map[string][]string{}, map[string]int{}
+	cardExpansions, numbers := map[string][]string{}, map[string][]int{}
 	for _, r := range collections {
 		if _, ok := c.expansions[r.ExpansionID]; !ok {
 			return fmt.Errorf("validate ExpansionCollectionNumber.json: expansion %q is unknown", r.ExpansionID)
 		}
 		cardExpansions[r.CardID] = append(cardExpansions[r.CardID], r.ExpansionID)
-		numbers[r.CardID] = r.CollectionNumber
+		numbers[r.CardID] = append(numbers[r.CardID], r.CollectionNumber)
 	}
 	if err := c.loadCards("PokemonCard.json", PokemonCard, pokemonNames, pokemonTypes, nil, cardExpansions, numbers); err != nil {
 		return err
@@ -1628,7 +1651,7 @@ func (c *Catalog) loadSpecialPackProducts() error {
 	return nil
 }
 
-func (c *Catalog) loadCards(table string, kind CardKind, names map[string]string, pokemonTypes map[string][]int32, trainerTypes map[string]int32, expansions map[string][]string, numbers map[string]int) error {
+func (c *Catalog) loadCards(table string, kind CardKind, names map[string]string, pokemonTypes map[string][]int32, trainerTypes map[string]int32, expansions map[string][]string, numbers map[string][]int) error {
 	rows, err := readLocalized[cardRow](c, table)
 	if err != nil {
 		return err
@@ -1649,7 +1672,7 @@ func (c *Catalog) loadCards(table string, kind CardKind, names map[string]string
 		c.cards[r.CardID] = Card{
 			ID: r.CardID, Name: name, Kind: kind, Rarity: r.Rarity,
 			PokemonTypes: append([]int32(nil), pokemonTypes[relationID]...), TrainerType: trainerTypes[relationID],
-			ExpansionIDs: append([]string(nil), linked...), CollectionNumber: numbers[r.CardID],
+			ExpansionIDs: append([]string(nil), linked...), Numbers: append([]int(nil), numbers[r.CardID]...),
 		}
 	}
 	return nil
@@ -1916,6 +1939,15 @@ func readTable[T any](path string) ([]T, error) {
 }
 
 var markup = regexp.MustCompile(`\[[^\]]+\]`)
+
+// localizedOr returns the text of a value, or fallback when the game has none:
+// the value is then only the identifier of the missing text.
+func localizedOr(value, fallback string) string {
+	if !strings.Contains(value, "  (") {
+		return fallback
+	}
+	return cmp.Or(localized(value), fallback)
+}
 
 func localized(value string) string {
 	value = strings.TrimSpace(value)

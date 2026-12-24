@@ -215,3 +215,11 @@ func TestRegistrySelectsLocalizedCatalogAndFallsBack(t *testing.T) {
 		t.Fatalf("unknown locale must fall back to French, got %+v", unknown)
 	}
 }
+
+func TestMissingTextsAreReplaced(t *testing.T) {
+	for value, want := range map[string]string{"EXPANSION_NAME_LONG_1  (Genetic Apex)": "Genetic Apex", "EXPANSION_NAME_LONG_3": "PROMO-A", "": "PROMO-A"} {
+		if got := localizedOr(value, "PROMO-A"); got != want {
+			t.Errorf("localizedOr(%q) = %q, want %q", value, got, want)
+		}
+	}
+}

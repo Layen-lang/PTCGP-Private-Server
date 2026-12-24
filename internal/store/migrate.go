@@ -476,20 +476,39 @@ CREATE TABLE IF NOT EXISTS player_challenge_state (
   power INTEGER NOT NULL CHECK(power >= 0),
   power_updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS feed_snoops (
-  player_id TEXT PRIMARY KEY REFERENCES players(player_id) ON DELETE CASCADE,
-  feed_id TEXT NOT NULL REFERENCES feed_entries(entry_id) ON DELETE CASCADE,
-  cost INTEGER NOT NULL CHECK(cost > 0),
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS feed_challenges (
+CREATE TABLE IF NOT EXISTS wonder_picks (
+  pick_id TEXT PRIMARY KEY,
   player_id TEXT NOT NULL REFERENCES players(player_id) ON DELETE CASCADE,
-  feed_id TEXT NOT NULL REFERENCES feed_entries(entry_id) ON DELETE CASCADE,
-  transaction_id TEXT NOT NULL,
-  card_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('player','rare','bonus')),
+  source TEXT NOT NULL CHECK(source IN ('account','simulated','custom')),
+  entry_id TEXT REFERENCES feed_entries(entry_id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL DEFAULT '',
+  owner_id TEXT NOT NULL DEFAULT '',
+  owner_name TEXT NOT NULL DEFAULT '',
+  owner_icon TEXT NOT NULL DEFAULT '',
+  cost INTEGER NOT NULL CHECK(cost >= 0),
+  elements TEXT NOT NULL,
+  forced_index INTEGER,
+  picked_index INTEGER,
+  transaction_id TEXT,
+  snoop_cost INTEGER,
+  hidden INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY(player_id,feed_id),
+  ends_at INTEGER NOT NULL,
+  UNIQUE(player_id,entry_id),
   UNIQUE(player_id,transaction_id)
+);
+CREATE INDEX IF NOT EXISTS wonder_picks_ends ON wonder_picks(player_id,ends_at);
+CREATE TABLE IF NOT EXISTS wonder_pick_renewals (
+  player_id TEXT PRIMARY KEY REFERENCES players(player_id) ON DELETE CASCADE,
+  renewed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wonder_pick_settings (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  simulated_players INTEGER NOT NULL,
+  rare_per_mil INTEGER NOT NULL,
+  bonus_per_mil INTEGER NOT NULL,
+  free_picks INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS solo_battle_runs (
   run_id TEXT PRIMARY KEY,

@@ -4,7 +4,7 @@
 use super::device;
 use super::forms::{self, Choice, ChoiceState};
 use super::kit::{self, icon, pal, Colors, Kind};
-use super::pages::{accounts::AccountsPage, game_mods::GameModsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage, versus::VersusPage};
+use super::pages::{accounts::AccountsPage, game_mods::GameModsPage, logs::LogsPage, packs::PacksPage, settings::SettingsPage, traffic::TrafficPage, versus::VersusPage, wonder::WonderPage};
 use super::tasks::spawn_api_in;
 use crate::api::{AndroidDevice, Api, Bootstrap, ControlStatus, ManagedDevice, PreparationState};
 use crate::backend::{Installation, Preferences};
@@ -23,6 +23,7 @@ pub enum Route {
     Packs,
     Traffic,
     Versus,
+    Wonder,
     GameMods,
     Logs,
     Settings,
@@ -38,6 +39,8 @@ pub enum PageEvent {
     Launching(bool),
     /// Forget a remembered device (Settings).
     Forget(String),
+    /// Lead to a modification of the Game Mods page, by ID.
+    GameMod(&'static str),
 }
 
 #[derive(Clone, PartialEq)]
@@ -78,6 +81,7 @@ pub struct AppView {
     traffic: Option<(String, Entity<TrafficPage>)>,
     logs: Option<Entity<LogsPage>>,
     versus: Option<Entity<VersusPage>>,
+    wonder: Option<Entity<WonderPage>>,
     game_mods: Option<Entity<GameModsPage>>,
     settings: Option<Entity<SettingsPage>>,
     _tasks: Vec<Task<()>>,
@@ -135,6 +139,7 @@ impl AppView {
             traffic: None,
             logs: None,
             versus: None,
+            wonder: None,
             game_mods: None,
             settings: None,
             _tasks: Vec::new(),
@@ -379,6 +384,7 @@ impl AppView {
             Route::Packs => self.packs = None,
             Route::Traffic => self.traffic = None,
             Route::Versus => {}
+            Route::Wonder => if let Some(page) = &self.wonder { page.update(cx, |page, cx| page.reload(cx)) },
             Route::GameMods => self.game_mods = None,
             Route::Logs | Route::Settings => {}
         }
@@ -543,7 +549,24 @@ impl AppView {
         if let Some(versus) = &self.versus {
             versus.update(cx, |page, cx| page.set_active(route == Route::Versus, cx));
         }
+        if let Some(wonder) = &self.wonder {
+            wonder.update(cx, |page, cx| page.set_active(route == Route::Wonder, cx));
+        }
         cx.notify();
+    }
+
+    fn game_mods_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<GameModsPage> {
+        if let Some(page) = &self.game_mods { return page.clone() }
+        let api = self.api.clone();
+        let page = cx.new(|cx| GameModsPage::new(api, window, cx));
+        // Applying changes the pack limits: the Packs page reloads them.
+        let sub = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| {
+            this.packs = None;
+            this.on_page_event(event, window, cx);
+        });
+        self._subscriptions.push(sub);
+        self.game_mods = Some(page.clone());
+        page
     }
 
     fn on_page_event(&mut self, event: &PageEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,6 +583,10 @@ impl AppView {
                 self.step = None;
                 self.refresh(window, cx);
             }
+            PageEvent::GameMod(id) => {
+                self.navigate(Route::GameMods, cx);
+                self.game_mods_page(window, cx).update(cx, |page, cx| page.reveal(id, cx));
+            }
             PageEvent::Forget(serial) => self.forget_device(serial.clone(), window, cx),
             PageEvent::Theme(theme) => {
                 self.prefs.theme = theme.clone().sanitized();
@@ -575,6 +602,7 @@ impl AppView {
                 self.packs = None;
                 self.traffic = None;
                 self.logs = None;
+                self.wonder = None;
                 self.refresh(window, cx);
             }
         }
@@ -639,7 +667,7 @@ impl AppView {
         };
         let mut border = p.sidebar_ink;
         border.a = 0.11;
-        let width = if rail { 72. } else if kit::compact(cx) { 208. } else { 244. };
+        let width = kit::sidebar_width(cx);
         div().flex().flex_col().flex_none().w(px(width)).h_full().bg(p.sidebar).text_color(p.sidebar_ink).border_r_1().border_color(p.line)
             .child(div().flex().items_center().gap(px(12.)).h(px(84.)).px(px(if rail { 0. } else { 20. })).when(rail, |d| d.justify_center()).border_b_1().border_color(border).window_control_area(WindowControlArea::Drag)
                 .child(div().size(px(40.)).flex_none().flex().items_center().justify_center().child(kit::logo(36., p.sidebar_ink)))
@@ -648,6 +676,7 @@ impl AppView {
             .child(div().flex().flex_col().gap(px(4.)).p(px(12.))
                 .child(item(Route::Accounts, "accounts", t("app.accounts"), 0., cx))
                 .child(item(Route::Packs, "pack-studio", t("app.packStudio"), 0., cx))
+                .child(item(Route::Wonder, "wonder", t("app.wonder"), 0., cx))
                 .child(item(Route::Versus, "versus", t("app.versus"), 0., cx))
                 .child(item(Route::GameMods, "wand-sparkles", t("app.gameMods"), 0., cx))
                 .child(item(Route::Traffic, "activity", t("app.traffic"), 0., cx))
@@ -853,10 +882,10 @@ impl AppView {
         let restoring = self.control.preparation.as_ref().map(|s| s.phase == "restoring").unwrap_or(false);
         match self.route {
             Route::Accounts if have_data && (restoring || !self.status_loaded) => self.render_accounts(p, window, cx),
-            Route::Accounts | Route::Packs if restoring => self.loading(p),
-            Route::Accounts | Route::Packs if !self.status_loaded => self.loading(p),
-            Route::Accounts | Route::Packs if self.control.csrf_token.is_empty() => self.render_message_page(t("app.statusUnavailable"), None, p, cx),
-            Route::Accounts | Route::Packs if !ready => self.render_preparation(p, window, cx),
+            Route::Accounts | Route::Packs | Route::Wonder if restoring => self.loading(p),
+            Route::Accounts | Route::Packs | Route::Wonder if !self.status_loaded => self.loading(p),
+            Route::Accounts | Route::Packs | Route::Wonder if self.control.csrf_token.is_empty() => self.render_message_page(t("app.statusUnavailable"), None, p, cx),
+            Route::Accounts | Route::Packs | Route::Wonder if !ready => self.render_preparation(p, window, cx),
             Route::Accounts => self.render_accounts(p, window, cx),
             Route::Packs => {
                 if self.packs.is_none() {
@@ -892,19 +921,18 @@ impl AppView {
                 page.update(cx, |page, _| page.set_context(profiles, devices));
                 page.into_any_element()
             }
-            Route::GameMods => {
-                if self.game_mods.is_none() {
+            Route::Wonder => {
+                let profiles = self.data.as_ref().map(|data| data.players.clone()).unwrap_or_default();
+                if self.wonder.is_none() {
                     let api = self.api.clone();
-                    let page = cx.new(|cx| GameModsPage::new(api, window, cx));
-                    // Applying changes the pack limits: the Packs page reloads them.
-                    let sub = cx.subscribe_in(&page, window, |this, _, event: &PageEvent, window, cx| {
-                        this.packs = None;
-                        this.on_page_event(event, window, cx);
-                    });
-                    self._subscriptions.push(sub);
-                    self.game_mods = Some(page);
+                    self.wonder = Some(cx.new(|cx| WonderPage::new(api, window, cx)));
                 }
-                let page = self.game_mods.clone().unwrap();
+                let page = self.wonder.clone().unwrap();
+                page.update(cx, |page, cx| page.set_profiles(profiles, window, cx));
+                page.into_any_element()
+            }
+            Route::GameMods => {
+                let page = self.game_mods_page(window, cx);
                 let serial = self.control.android.serial.clone().unwrap_or_default();
                 let devices = self.devices.clone();
                 page.update(cx, |page, cx| page.set_context(serial, devices, cx));
@@ -982,6 +1010,7 @@ impl Render for AppView {
             // Pages are cached views: redraw them for the new width.
             if let Some((_, page)) = &self.accounts { page.update(cx, |_, cx| cx.notify()) }
             if let Some(page) = &self.packs { page.update(cx, |_, cx| cx.notify()) }
+            if let Some(page) = &self.wonder { page.update(cx, |_, cx| cx.notify()) }
             if let Some((_, page)) = &self.traffic { page.update(cx, |_, cx| cx.notify()) }
             if let Some(page) = &self.logs { page.update(cx, |_, cx| cx.notify()) }
             if let Some(page) = &self.settings { page.update(cx, |_, cx| cx.notify()) }
@@ -991,7 +1020,7 @@ impl Render for AppView {
             None => {
                 // Live pages keep a fixed frame: only their lists scroll, so the
                 // page does not move while new entries arrive.
-                let fixed = matches!(self.route, Route::Logs | Route::Traffic);
+                let fixed = matches!(self.route, Route::Logs | Route::Traffic | Route::Wonder);
                 let route = self.render_route(&p, window, cx);
                 let error = self.render_error(&p, cx);
                 let content = if fixed {

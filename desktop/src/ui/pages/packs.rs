@@ -1,681 +1,587 @@
-//! Port of `PacksPage.tsx`: the booster rule wizard and its live preview.
+//! Pack Studio: what the next packs opened in local mode contain. One tile for
+//! each kind of draw, beside the pack and an example of what it would give,
+//! drawn like the game's screens. Five chosen cards have their own page, like
+//! a composed Wonder Pick.
 
-use crate::api::{Api, CardPage, CatalogResult, Pack, PackLimits, PackRule, PackStudio, RuleSlot};
+use crate::api::{Api, CatalogResult, IllegalPackRule, Pack, PackRule, PackSample, PackStudio, RuleSlot};
 use crate::i18n::{t, tf};
 use crate::theme::Palette;
 use crate::ui::app::PageEvent;
-use crate::ui::forms;
-use crate::ui::kit::{self, icon, pal};
+use crate::ui::card_library::{expansion_choice, CardLibrary, LibraryEvent};
+use crate::ui::forms::{self, Choice, ChoiceState};
+use crate::ui::game_icons;
+use crate::ui::game_look::*;
+use crate::ui::kit::{self, icon, pal, Kind};
+use crate::ui::number_field::{NumberChanged, NumberField, Steps};
 use crate::ui::tasks::{after, spawn_api};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::select::SelectEvent;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::HashMap;
 use std::time::Duration;
 
+/// How packs are drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Experience { Standard, Illegal }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Path { Official, Forced }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Content { Table, Rarity, Cards }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Screen { Mode, Strategy, Illegal, Pack, Recipe, Detail, Cards, Review }
+enum Mode { Official, Table, Rarity, Cards, Custom }
+
+impl Mode {
+    fn of(rule: &PackRule) -> Self {
+        match rule.mode.as_str() {
+            "illegal" => Mode::Custom,
+            _ if !locked(rule).is_empty() => Mode::Cards,
+            "table" => Mode::Table,
+            "rarity" => Mode::Rarity,
+            _ => Mode::Official,
+        }
+    }
+
+    fn key(self) -> &'static str { match self { Mode::Official => "official", Mode::Table => "table", Mode::Rarity => "rarity", Mode::Cards => "cards", Mode::Custom => "custom" } }
+    fn title(self) -> String { t(&format!("packs.{}", self.key())) }
+    fn hint(self) -> String { t(&format!("packs.{}Hint", self.key())) }
+}
+
+/// The cards a rule imposes.
+fn locked(rule: &PackRule) -> Vec<String> {
+    rule.packs.iter().flatten().next().into_iter().flatten().filter(|slot| slot.locked && !slot.card_id.is_empty()).map(|slot| slot.card_id.clone()).collect()
+}
+
+/// What a rule does, without the settings its kind of draw ignores: two rules
+/// with the same essence give the same packs.
+fn essence(rule: &PackRule) -> PackRule {
+    let mode = Mode::of(rule);
+    let mut kept = PackRule { mode: mode.key().into(), free_openings: rule.free_openings, fixed_seed: rule.fixed_seed, ..Default::default() };
+    match mode {
+        Mode::Official => {}
+        Mode::Table => kept.table_kind = rule.table_kind.clone(),
+        Mode::Rarity => kept.rarity = rule.rarity.clone(),
+        Mode::Cards => (kept.target_pack_id, kept.packs) = (rule.target_pack_id.clone(), Some(vec![slots(&locked(rule))])),
+        Mode::Custom => {
+            kept.return_pack_count = rule.return_pack_count;
+            let filters = &rule.illegal;
+            let (mut expansions, mut rarities, mut kinds) = (filters.expansion_ids.clone().unwrap_or_default(), filters.rarities.clone().unwrap_or_default(), filters.card_kinds.clone().unwrap_or_default());
+            expansions.sort();
+            rarities.sort();
+            kinds.sort();
+            kept.illegal = IllegalPackRule { expansion_ids: Some(expansions), rarities: Some(rarities), card_kinds: Some(kinds), ..filters.clone() };
+        }
+    }
+    kept
+}
+
+fn slots(cards: &[String]) -> Vec<RuleSlot> { cards.iter().map(|id| RuleSlot { card_id: id.clone(), locked: true }).collect() }
+
+fn toggle<T: PartialEq>(values: &mut Option<Vec<T>>, value: T) {
+    let values = values.get_or_insert_with(Vec::new);
+    match values.iter().position(|v| *v == value) { Some(i) => { values.remove(i); } None => values.push(value) }
+}
+
+/// The values of every pack, each once, in the order of `known`.
+fn offered(packs: &[Pack], known: &[&str], values: impl Fn(&Pack) -> &Option<Vec<String>>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for value in packs.iter().flat_map(|pack| values(pack).iter().flatten()) { if !all.contains(value) { all.push(value.clone()) } }
+    all.sort_by_key(|value| known.iter().position(|k| k == value).unwrap_or(known.len()));
+    all
+}
+
+/// The kinds of packs, as the game names them.
+const KINDS: [&str; 5] = ["normal", "plus1", "guarantee", "rare", "theme_rare"];
+
+fn kind_choice(kind: &str, base: &str) -> Choice {
+    let label = |key: &str| Choice::new(kind.to_owned(), t(key));
+    match kind {
+        "normal" => label("packs.kindNormal"),
+        "plus1" => label("packs.kindPlus1"),
+        "rare" => label("packs.kindRare"),
+        "theme_rare" => label("packs.kindThemeRare"),
+        // Four diamonds or more, drawn when the icons are imported.
+        "guarantee" => { let diamonds = rarity_choice(400, base); if diamonds.pictures.is_empty() { label("packs.kindGuarantee") } else { Choice { value: kind.to_owned().into(), label: t("packs.orMore").into(), ..diamonds } } }
+        _ => Choice::new(kind.to_owned(), kind.to_owned()),
+    }
+}
+
+/// Cards in a row and their width, as large as the space allows.
+fn arrange(count: usize, width: f32, height: f32, gap: f32) -> (usize, f32) {
+    let ratio = CARD.1 / CARD.0;
+    (3..=20).map(|columns| {
+        let rows = count.max(1).div_ceil(columns) as f32;
+        let across = (width - gap * (columns as f32 - 1.)) / columns as f32;
+        let down = (height - gap * (rows - 1.)) / rows / ratio;
+        (columns, across.min(down).floor())
+    }).fold((3, 0.), |best, next| if next.1 > best.1 { next } else { best })
+}
 
 pub struct PacksPage {
     api: Api,
     studio: Option<PackStudio>,
-    rule: Option<PackRule>,
-    experience: Option<Experience>,
-    path: Option<Path>,
-    content: Option<Content>,
-    screen: Screen,
-    pack_query: Entity<InputState>,
-    card_query: Entity<InputState>,
-    seed: Entity<InputState>,
-    return_count: Entity<InputState>,
-    card_count: Entity<InputState>,
-    card_rarity: i64,
-    card_page: i64,
-    catalog: Option<CardPage>,
-    known: HashMap<String, CatalogResult>,
+    /// The rule the server follows.
+    saved: PackRule,
+    /// The settings shown; `rule` keeps those the mode uses.
+    draft: PackRule,
+    mode: Mode,
+    /// The pack shown, by ID: the one that gets the five cards.
+    pack: String,
+    five: Vec<CatalogResult>,
+    sample: Option<PackSample>,
+    /// Cards the nonstandard rule shown can give, once the server counted them.
     pool: Option<i64>,
-    pool_busy: bool,
-    last_pack: String,
-    busy: bool,
-    saved: bool,
-    /// Set when the rule changed outside the inputs; resynced on render.
-    pending_inputs: bool,
-    _debounce: Task<()>,
-    _pool: Task<()>,
+    pack_menu: ChoiceState,
+    kind_menu: ChoiceState,
+    rarity_menu: ChoiceState,
+    /// Menus that add a filter to nonstandard packs.
+    filter_expansion: ChoiceState,
+    filter_rarity: ChoiceState,
+    filter_kind: ChoiceState,
+    seed: Entity<InputState>,
+    /// The numbers of nonstandard packs, typed or set by their buttons.
+    packs_field: Entity<NumberField>,
+    cards_field: Entity<NumberField>,
+    /// Set when the menus have to follow the draft, on render.
+    pending_menus: bool,
+    pending_seed: bool,
+    /// The page where the five cards are chosen.
+    library: Option<(Entity<CardLibrary>, Subscription)>,
+    /// The rule shown was changed here and is not saved yet.
+    unsaved: bool,
+    saving: bool,
+    error: String,
+    _sample: Task<()>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<PageEvent> for PacksPage {}
 
-fn normalize(mut rule: PackRule, packs: &[Pack], limits: &PackLimits) -> PackRule {
-    let mut outputs = rule.packs.take().filter(|p| !p.is_empty()).unwrap_or_else(|| vec![Vec::new()]);
-    if outputs.is_empty() { outputs.push(Vec::new()) }
-    let locks = outputs.iter().any(|p| p.iter().any(|s| s.locked && !s.card_id.is_empty()));
-    if rule.mode == "illegal" || !locks { rule.target_pack_id.clear() }
-    let first = packs.first();
-    if rule.table_kind.is_empty() { rule.table_kind = first.and_then(|p| p.table_kinds.as_ref()?.first().cloned()).unwrap_or_else(|| "normal".into()) }
-    if rule.rarity.is_empty() { rule.rarity = first.and_then(|p| p.rarities.as_ref()?.first().cloned()).unwrap_or_else(|| "R".into()) }
-    rule.return_pack_count = limits.nearest(rule.return_pack_count.max(1));
-    rule.packs = Some(outputs);
-    rule.illegal.card_count = if rule.illegal.card_count == 0 { 5 } else { rule.illegal.card_count.clamp(1, limits.max_cards) };
-    rule.illegal.expansion_ids.get_or_insert_with(Vec::new);
-    rule.illegal.rarities.get_or_insert_with(Vec::new);
-    rule.illegal.card_kinds.get_or_insert_with(Vec::new);
-    rule
-}
-
-/// The hint under the pack count: the range, the counts the modified game
-/// added and those it cannot show.
-fn pack_count_hint(limits: &PackLimits, current: i64) -> String {
-    let added: Vec<String> = limits.pack_counts.iter().filter(|c| **c > 10).map(|c| c.to_string()).collect();
-    let mut hint = if added.is_empty() { t("packs.tenOpeningHint") } else { tf("packs.tenOpeningHintModified", &[("counts", &added.join(", "))]) };
-    let unavailable: Vec<String> = limits.unavailable().iter().map(|c| c.to_string()).collect();
-    if !unavailable.is_empty() {
-        hint.push(' ');
-        hint.push_str(&tf("packs.countsUnavailable", &[("counts", &unavailable.join(", "))]));
-    }
-    if !limits.allows(current) {
-        hint.push(' ');
-        hint.push_str(&tf("packs.countNotAvailable", &[("count", &current)]));
-    }
-    hint
-}
-
-fn all_values(packs: &[Pack], select: impl Fn(&Pack) -> Option<&Vec<String>>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for pack in packs { for v in select(pack).into_iter().flatten() { if !out.contains(v) { out.push(v.clone()) } } }
-    out
-}
-
-fn table_label(value: &str) -> String {
-    match value { "normal" => t("packs.normalTable"), "rare" => t("packs.rareTable"), "plus1" => t("packs.bonusCard"), "guarantee" => t("packs.guaranteed"), "theme_rare" => t("packs.themeRare"), _ => value.to_string() }
-}
-
-fn screen_label(screen: Screen) -> String {
-    t(match screen { Screen::Mode => "packs.mode", Screen::Strategy => "packs.drawType", Screen::Illegal => "packs.illegalPanel", Screen::Pack => "packs.pack", Screen::Recipe => "packs.composition", Screen::Detail => "packs.setting", Screen::Cards => "packs.cards", Screen::Review => "packs.activation" })
-}
-
-fn kind_label(value: &str) -> String {
-    match value.to_lowercase().as_str() { "pokemon" => t("packs.pokemon"), "trainer" => t("packs.trainer"), _ => value.to_string() }
-}
-
-fn toggle<T: PartialEq + Clone>(values: &mut Vec<T>, value: T) {
-    if let Some(i) = values.iter().position(|v| *v == value) { values.remove(i); } else { values.push(value) }
-}
-
 impl PacksPage {
     pub fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let pack_query = forms::text_state("", &t("packs.searchPack"), window, cx);
-        let card_query = forms::text_state("", &t("packs.searchCard"), window, cx);
-        let seed = forms::text_state("", &t("packs.newSeed"), window, cx);
-        let return_count = forms::text_state("1", "", window, cx);
-        let card_count = forms::text_state("5", "", window, cx);
-        let mut subs = vec![
-            cx.subscribe(&pack_query, |_, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { cx.notify() }),
-            cx.subscribe(&card_query, |this: &mut Self, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { this.card_page = 1; this.load_cards(true, cx) }),
-            cx.subscribe(&seed, |this: &mut Self, s, e: &InputEvent, cx| if matches!(e, InputEvent::Change) {
-                let text = forms::text(&s, cx);
-                this.update_rule(|r| r.fixed_seed = text.trim().parse().ok(), cx)
-            }),
+        let mut menu = |searchable: bool| if searchable { forms::searchable_state(Vec::new(), window, cx) } else { forms::select_state(Vec::new(), "", window, cx) };
+        let (pack_menu, kind_menu, rarity_menu) = (menu(true), menu(false), menu(false));
+        let (filter_expansion, filter_rarity, filter_kind) = (menu(true), menu(false), menu(false));
+        let seed = forms::text_state("", &t("packs.seedNone"), window, cx);
+        // What a menu changes once a value is chosen.
+        type Change = fn(&mut PacksPage, String);
+        let changes: [(&ChoiceState, Change); 6] = [
+            (&pack_menu, |this, value| this.pack = value),
+            (&kind_menu, |this, value| (this.mode, this.draft.table_kind) = (Mode::Table, value)),
+            (&rarity_menu, |this, value| (this.mode, this.draft.rarity) = (Mode::Rarity, value)),
+            (&filter_expansion, |this, value| this.filter(|f| toggle(&mut f.expansion_ids, value))),
+            (&filter_rarity, |this, value| if let Ok(value) = value.parse() { this.filter(|f| toggle(&mut f.rarities, value)) }),
+            (&filter_kind, |this, value| this.filter(|f| toggle(&mut f.card_kinds, value))),
         ];
-        subs.push(cx.subscribe(&return_count, |this: &mut Self, s, e: &InputEvent, cx| if matches!(e, InputEvent::Change) {
-            if let Some(v) = forms::number(&s, 1, 99_999, cx) { this.update_rule(|r| r.return_pack_count = v, cx) }
+        let mut subs: Vec<Subscription> = changes.into_iter().map(|(menu, change)| cx.subscribe(menu, move |this: &mut Self, _, event: &SelectEvent<_>, cx| {
+            let SelectEvent::Confirm(Some(value)) = event else { return };
+            if value.is_empty() { return }
+            this.edit(cx, |this| change(this, value.to_string()));
+        })).collect();
+        subs.push(cx.subscribe(&seed, |this: &mut Self, seed, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+            let seed = forms::text(&seed, cx).trim().parse().ok();
+            if seed != this.draft.fixed_seed { this.edit(cx, |this| this.draft.fixed_seed = seed) }
         }));
-        subs.push(cx.subscribe(&card_count, |this: &mut Self, s, e: &InputEvent, cx| if matches!(e, InputEvent::Change) {
-            if let Some(v) = forms::number(&s, 1, 99_999, cx) { this.change_illegal(|i| i.card_count = v, cx) }
-        }));
+        let list = Steps::List((1..=10).collect());
+        let packs_field = cx.new(|cx| NumberField::new(["fewer-packs", "more-packs"], list.clone(), window, cx));
+        let cards_field = cx.new(|cx| NumberField::new(["fewer-cards", "more-cards"], list, window, cx));
+        subs.push(cx.subscribe(&packs_field, |this: &mut Self, _, event: &NumberChanged, cx| { let count = event.0; this.edit(cx, |this| (this.mode, this.draft.return_pack_count) = (Mode::Custom, count)) }));
+        subs.push(cx.subscribe(&cards_field, |this: &mut Self, _, event: &NumberChanged, cx| { let count = event.0; this.edit(cx, |this| this.filter(|f| f.card_count = count)) }));
         let page = PacksPage {
-            api, studio: None, rule: None, experience: None, path: None, content: None, screen: Screen::Mode, pack_query, card_query, seed, return_count, card_count,
-            card_rarity: 0, card_page: 1, catalog: None, known: HashMap::new(), pool: None, pool_busy: false, last_pack: String::new(), busy: false, saved: false, pending_inputs: false,
-            _debounce: Task::ready(()), _pool: Task::ready(()), _subs: subs,
+            api, studio: None, saved: PackRule::default(), draft: PackRule::default(), mode: Mode::Official, pack: String::new(), five: Vec::new(), sample: None, pool: None,
+            pack_menu, kind_menu, rarity_menu, filter_expansion, filter_rarity, filter_kind, seed, packs_field, cards_field, pending_menus: false, pending_seed: false,
+            library: None, unsaved: false, saving: false, error: String::new(), _sample: Task::ready(()), _subs: subs,
         };
-        spawn_api(cx, &page.api, |api| api.pack_studio(), |this, result, cx| match result {
-            Ok(studio) => {
-                let rule = normalize(studio.rule.clone(), &studio.packs, &studio.limits);
-                let locks = rule.packs.as_ref().map(|p| p.iter().any(|x| x.iter().any(|s| s.locked && !s.card_id.is_empty()))).unwrap_or(false);
-                this.last_pack = if rule.target_pack_id.is_empty() { studio.packs.first().map(|p| p.id.clone()).unwrap_or_default() } else { rule.target_pack_id.clone() };
-                if rule.mode == "illegal" { this.experience = Some(Experience::Illegal) } else {
-                    this.experience = Some(Experience::Standard);
-                    this.path = Some(if rule.mode == "official" { Path::Official } else { Path::Forced });
-                    this.content = if rule.mode == "rarity" { Some(Content::Rarity) } else if locks { Some(Content::Cards) } else if rule.mode == "table" { Some(Content::Table) } else { None };
-                }
-                this.studio = Some(studio);
-                this.rule = Some(rule);
-                this.pending_inputs = true;
-                this.fetch_missing(cx);
-                if this.experience == Some(Experience::Illegal) { this.refresh_pool(cx) }
-            }
-            Err(e) => cx.emit(PageEvent::Error(e.to_string())),
+        spawn_api(cx, &page.api, |api| {
+            let studio = api.pack_studio()?;
+            let mut five = Vec::new();
+            for id in locked(&studio.rule) { five.extend(api.cards(&id, "")?.into_iter().find(|card| card.id == id)) }
+            Ok((studio, five))
+        }, |this: &mut Self, result, cx| match result {
+            Ok((studio, five)) => this.open(studio, five, cx),
+            Err(error) => cx.emit(PageEvent::Error(error.to_string())),
         });
         page
     }
 
-    /// What the game can show (game modifications extend it).
-    fn limits(&self) -> PackLimits { self.studio.as_ref().map(|s| s.limits.clone()).unwrap_or_default() }
-
-    fn update_rule(&mut self, f: impl FnOnce(&mut PackRule), cx: &mut Context<Self>) {
-        if let Some(rule) = self.rule.as_mut() { f(rule); self.saved = false; cx.notify() }
+    /// Shows the rule in force.
+    fn open(&mut self, studio: PackStudio, five: Vec<CatalogResult>, cx: &mut Context<Self>) {
+        let rule = studio.rule.clone();
+        let known = |id: &str| studio.packs.iter().any(|pack| pack.id == id);
+        // Without a chosen pack, the latest one with several kinds of draws.
+        let latest = studio.packs.iter().find(|pack| pack.on_sale && pack.table_kinds.as_ref().is_some_and(|kinds| kinds.len() > 1)).or(studio.packs.first());
+        self.pack = if known(&rule.target_pack_id) { rule.target_pack_id.clone() } else { latest.map(|pack| pack.id.clone()).unwrap_or_default() };
+        (self.mode, self.five) = (Mode::of(&rule), five);
+        self.draft = rule.clone();
+        if !KINDS.contains(&self.draft.table_kind.as_str()) || self.mode != Mode::Table { self.draft.table_kind = "rare".into() }
+        if self.draft.rarity.is_empty() { self.draft.rarity = "AR".into() }
+        if self.mode != Mode::Custom { self.draft.return_pack_count = 10 }
+        self.draft.return_pack_count = studio.limits.nearest(self.draft.return_pack_count);
+        let filters = &mut self.draft.illegal;
+        filters.card_count = if filters.card_count == 0 { CARDS as i64 } else { filters.card_count.clamp(1, studio.limits.max_cards) };
+        (self.saved, self.studio) = (rule, Some(studio));
+        self.pending_seed = true;
+        self.refresh(cx);
     }
 
-    fn change_illegal(&mut self, f: impl FnOnce(&mut crate::api::IllegalPackRule), cx: &mut Context<Self>) {
+    /// The rule the page describes.
+    fn rule(&self) -> PackRule {
+        let mode = match self.mode { Mode::Official => "official", Mode::Rarity => "rarity", Mode::Custom => "illegal", Mode::Table | Mode::Cards => "table" };
+        let mut rule = PackRule { mode: mode.into(), target_pack_id: String::new(), packs: None, updated_at: None, ..self.draft.clone() };
+        if self.mode == Mode::Cards {
+            let kinds = self.shown().and_then(|pack| pack.table_kinds.clone()).unwrap_or_default();
+            rule.table_kind = kinds.iter().find(|kind| *kind == "normal").or(kinds.first()).cloned().unwrap_or_default();
+            rule.target_pack_id = self.pack.clone();
+            rule.packs = Some(vec![slots(&self.five_ids())]);
+        }
+        if self.mode != Mode::Custom { rule.return_pack_count = 1 }
+        rule
+    }
+
+    fn five_ids(&self) -> Vec<String> { self.five.iter().map(|card| card.id.clone()).collect() }
+    fn shown(&self) -> Option<&Pack> { self.studio.as_ref()?.packs.iter().find(|pack| pack.id == self.pack) }
+
+    /// Changes the filters of nonstandard packs, and selects them.
+    fn filter(&mut self, change: impl FnOnce(&mut IllegalPackRule)) {
+        self.mode = Mode::Custom;
+        change(&mut self.draft.illegal);
+    }
+
+    /// Changes what the page describes: the game follows at once.
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        change(self);
+        self.unsaved = true;
+        self.refresh(cx);
+    }
+
+    /// Shows the rule, saves it if it changed and draws an example of it.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.pending_menus = true;
         self.pool = None;
-        self.update_rule(|r| f(&mut r.illegal), cx);
-        self.refresh_pool(cx);
-    }
-
-    fn refresh_pool(&mut self, cx: &mut Context<Self>) {
-        let Some(rule) = self.rule.as_ref() else { return };
-        if self.experience != Some(Experience::Illegal) { return }
-        self.pool_busy = true;
-        let illegal = rule.illegal.clone();
-        self._pool = after(cx, Duration::from_millis(180), move |this: &mut Self, cx| {
-            spawn_api(cx, &this.api, move |api| api.illegal_pool(&illegal), |this, result, cx| {
-                this.pool_busy = false;
-                match result { Ok(v) => this.pool = v.get("Count").and_then(|c| c.as_i64()), Err(e) => cx.emit(PageEvent::Error(e.to_string())) }
-            });
-        });
-    }
-
-    fn selected_pack(&self) -> Option<&Pack> {
-        let studio = self.studio.as_ref()?;
-        let rule = self.rule.as_ref()?;
-        let id = if rule.target_pack_id.is_empty() { &self.last_pack } else { &rule.target_pack_id };
-        studio.packs.iter().find(|p| &p.id == id).or(studio.packs.first())
-    }
-
-    fn slots(&self) -> Vec<RuleSlot> { self.rule.as_ref().and_then(|r| r.packs.as_ref()?.first().cloned()).unwrap_or_default() }
-
-    fn load_cards(&mut self, debounce: bool, cx: &mut Context<Self>) {
-        if self.screen != Screen::Cards { return }
-        let delay = if debounce { 180 } else { 0 };
-        self._debounce = after(cx, Duration::from_millis(delay), |this: &mut Self, cx| {
-            let expansion = this.selected_pack().map(|p| p.expansion_id.clone()).unwrap_or_default();
-            let (query, rarity, page) = (forms::text(&this.card_query, cx), this.card_rarity, this.card_page);
-            spawn_api(cx, &this.api, move |api| api.card_page(&query, &expansion, rarity, page), |this, result, cx| match result {
-                Ok(catalog) => { for c in catalog.items.clone().unwrap_or_default() { this.known.insert(c.id.clone(), c); } this.catalog = Some(catalog) }
-                Err(e) => cx.emit(PageEvent::Error(e.to_string())),
-            });
-        });
-    }
-
-    fn fetch_missing(&mut self, cx: &mut Context<Self>) {
-        let missing: Vec<String> = self.slots().into_iter().map(|s| s.card_id).filter(|id| !id.is_empty() && !self.known.contains_key(id)).collect();
-        if missing.is_empty() { return }
-        spawn_api(cx, &self.api, move |api| {
-            let mut found = Vec::new();
-            for id in missing { if let Some(card) = api.cards(&id, "")?.into_iter().find(|c| c.id == id) { found.push(card) } }
-            Ok(found)
-        }, |this, result, _| if let Ok(cards) = result { for c in cards { this.known.insert(c.id.clone(), c); } });
-    }
-
-    fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        self.screen = screen;
-        if screen == Screen::Cards { self.load_cards(false, cx) }
+        self.error.clear();
+        if let Some((library, _)) = &self.library {
+            let (ids, full) = (self.five_ids(), self.five.len() == CARDS);
+            library.update(cx, |library, cx| library.set_chosen(ids, full, cx));
+        }
         cx.notify();
-    }
-
-    fn choose_experience(&mut self, value: Experience, cx: &mut Context<Self>) {
-        if Some(value) == self.experience { return self.go(if value == Experience::Standard { Screen::Strategy } else { Screen::Illegal }, cx) }
-        self.experience = Some(value);
-        self.path = None;
-        self.content = None;
-        self.catalog = None;
-        match value {
-            Experience::Standard => { self.update_rule(|r| { r.mode = "official".into(); r.target_pack_id.clear(); r.return_pack_count = 1; r.packs = Some(vec![Vec::new()]) }, cx); self.go(Screen::Strategy, cx) }
-            Experience::Illegal => {
-                self.pool = None;
-                let limits = self.limits();
-                self.update_rule(|r| { r.mode = "illegal".into(); r.target_pack_id.clear(); r.return_pack_count = limits.nearest(r.return_pack_count.max(1)); r.illegal.card_count = r.illegal.card_count.clamp(1, limits.max_cards); r.packs = Some(vec![Vec::new()]); r.free_openings = true }, cx);
-                self.pending_inputs = true;
-                self.refresh_pool(cx);
-                self.go(Screen::Illegal, cx)
-            }
-        }
-    }
-
-    fn choose_path(&mut self, value: Path, cx: &mut Context<Self>) {
-        let next = if value == Path::Official { Screen::Review } else { Screen::Recipe };
-        if Some(value) == self.path { return self.go(next, cx) }
-        self.path = Some(value);
-        self.content = None;
-        let tables = all_values(&self.studio.as_ref().map(|s| s.packs.clone()).unwrap_or_default(), |p| p.table_kinds.as_ref());
-        self.update_rule(|r| {
-            r.mode = if value == Path::Official { "official".into() } else { "table".into() };
-            r.target_pack_id.clear();
-            if value == Path::Forced { r.table_kind = tables.first().cloned().unwrap_or_else(|| "normal".into()) }
-            r.return_pack_count = 1;
-            r.packs = Some(vec![Vec::new()]);
-        }, cx);
-        self.go(next, cx)
-    }
-
-    fn choose_content(&mut self, value: Content, cx: &mut Context<Self>) {
-        let next = if value == Content::Cards { Screen::Pack } else { Screen::Detail };
-        if Some(value) == self.content { return self.go(next, cx) }
-        self.content = Some(value);
-        self.card_page = 1;
-        self.catalog = None;
-        let packs = self.studio.as_ref().map(|s| s.packs.clone()).unwrap_or_default();
-        let (tables, rarities) = (all_values(&packs, |p| p.table_kinds.as_ref()), all_values(&packs, |p| p.rarities.as_ref()));
-        let active = self.selected_pack().cloned();
-        self.update_rule(|r| {
-            r.mode = if value == Content::Rarity { "rarity".into() } else { "table".into() };
-            r.target_pack_id = if value == Content::Cards { active.as_ref().map(|p| p.id.clone()).unwrap_or_default() } else { String::new() };
-            let pool = if value == Content::Cards { active.as_ref().and_then(|p| p.table_kinds.clone()).unwrap_or_default() } else { tables.clone() };
-            if !pool.contains(&r.table_kind) { r.table_kind = pool.first().cloned().unwrap_or_else(|| "normal".into()) }
-            if !rarities.contains(&r.rarity) { r.rarity = rarities.first().cloned().unwrap_or_else(|| "R".into()) }
-            r.packs = Some(vec![Vec::new()]);
-        }, cx);
-        self.go(next, cx)
-    }
-
-    fn choose_pack(&mut self, pack: Pack, cx: &mut Context<Self>) {
-        self.last_pack = pack.id.clone();
-        self.card_page = 1;
-        self.catalog = None;
-        let cards = self.content == Some(Content::Cards);
-        self.update_rule(|r| {
-            r.target_pack_id = pack.id.clone();
-            let tables = pack.table_kinds.clone().unwrap_or_default();
-            if !tables.contains(&r.table_kind) { r.table_kind = tables.first().cloned().unwrap_or_else(|| "normal".into()) }
-            let rarities = pack.rarities.clone().unwrap_or_default();
-            if !rarities.contains(&r.rarity) { r.rarity = rarities.first().cloned().unwrap_or_else(|| "R".into()) }
-            if cards { r.packs = Some(vec![Vec::new()]) }
-        }, cx);
-        self.go(Screen::Cards, cx)
-    }
-
-    fn add_card(&mut self, card: CatalogResult, cx: &mut Context<Self>) {
-        let count = self.slots().len();
-        if count >= 5 { return }
-        self.known.insert(card.id.clone(), card.clone());
-        self.update_rule(|r| { let packs = r.packs.get_or_insert_with(|| vec![Vec::new()]); if packs.is_empty() { packs.push(Vec::new()) } packs[0].push(RuleSlot { card_id: card.id.clone(), locked: true }) }, cx);
-        if count == 4 { self.go(Screen::Review, cx) }
-    }
-
-    fn remove_card(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.update_rule(|r| if let Some(first) = r.packs.as_mut().and_then(|p| p.first_mut()) { if index < first.len() { first.remove(index); } }, cx);
-    }
-
-    fn can_save(&self) -> bool {
-        let Some(rule) = self.rule.as_ref() else { return false };
-        match self.experience {
-            Some(Experience::Standard) => self.path == Some(Path::Official) || (self.path == Some(Path::Forced) && self.content.is_some() && (self.content != Some(Content::Cards) || self.slots().len() == 5)),
-            Some(Experience::Illegal) => {
-                let limits = self.limits();
-                self.pool.map(|pool| pool > 0 && limits.allows(rule.return_pack_count) && (1..=limits.max_cards).contains(&rule.illegal.card_count) && (rule.illegal.allow_duplicates || rule.illegal.card_count <= pool)).unwrap_or(false)
-            }
-            None => false,
-        }
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.can_save() { return }
-        let Some(rule) = self.rule.clone() else { return };
-        self.busy = true;
-        spawn_api(cx, &self.api, move |api| api.save_pack_rule(&rule), |this, result, cx| {
-            this.busy = false;
-            match result {
-                Ok(rule) => { let packs = this.studio.as_ref().map(|s| s.packs.clone()).unwrap_or_default(); let limits = this.limits(); this.rule = Some(normalize(rule, &packs, &limits)); this.saved = true }
-                Err(e) => cx.emit(PageEvent::Error(e.to_string())),
-            }
+        self._sample = after(cx, Duration::from_millis(120), |this: &mut Self, cx| {
+            this.save(cx);
+            if this.mode == Mode::Cards || this.pack.is_empty() { return }
+            let (rule, pack) = (this.rule(), this.pack.clone());
+            let asked = (rule.clone(), pack.clone());
+            spawn_api(cx, &this.api, move |api| api.sample_pack(&rule, &pack), move |this: &mut Self, result, cx| {
+                if (this.rule(), this.pack.clone()) != asked { return }
+                match result {
+                    Ok(sample) => {
+                        (this.pool, this.sample) = (Some(sample.pool), Some(sample));
+                        this.save(cx);
+                    }
+                    Err(error) => this.error = error.to_string(),
+                }
+            });
         });
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
-        let previous = match self.screen {
-            Screen::Strategy | Screen::Illegal => Screen::Mode,
-            Screen::Recipe => Screen::Strategy,
-            Screen::Detail | Screen::Pack => Screen::Recipe,
-            Screen::Cards => Screen::Pack,
-            Screen::Review => if self.path == Some(Path::Official) { Screen::Strategy } else if self.content == Some(Content::Cards) { Screen::Cards } else { Screen::Detail },
-            Screen::Mode => Screen::Mode,
-        };
-        self.go(previous, cx)
-    }
-
-    fn journey(&self) -> Vec<Screen> {
-        let path = if self.screen == Screen::Strategy { Some(Path::Forced) } else { self.path };
-        match self.experience {
-            Some(Experience::Illegal) => vec![Screen::Mode, Screen::Illegal],
-            Some(Experience::Standard) => match path {
-                Some(Path::Official) => vec![Screen::Mode, Screen::Strategy, Screen::Review],
-                Some(Path::Forced) => {
-                    let mut j = vec![Screen::Mode, Screen::Strategy, Screen::Recipe];
-                    match self.content { Some(Content::Cards) => j.extend([Screen::Pack, Screen::Cards, Screen::Review]), Some(_) => j.extend([Screen::Detail, Screen::Review]), None => {} }
-                    j
-                }
-                None => vec![Screen::Mode, Screen::Strategy],
-            },
-            None => vec![Screen::Mode],
+    /// Why the rule shown cannot be followed.
+    fn missing(&self) -> Option<String> {
+        match (self.mode, self.pool) {
+            (Mode::Cards, _) => match CARDS - self.five.len().min(CARDS) { 0 => None, 1 => Some(t("wonder.missingOne")), n => Some(tf("wonder.missingCards", &[("count", &n)])) },
+            (Mode::Custom, Some(0)) => Some(t("packs.poolEmpty")),
+            (Mode::Custom, Some(pool)) if !self.draft.illegal.allow_duplicates && self.draft.illegal.card_count > pool => Some(t("packs.poolTooSmall")),
+            _ => None,
         }
     }
 
-    fn completion(&self) -> String {
-        let count = self.slots().len() as i64;
-        match (self.experience, self.path, self.content) {
-            (None, _, _) => t("packs.startChoice"),
-            (_, None, _) => t("packs.force"),
-            (_, Some(Path::Official), _) => t("packs.official"),
-            (_, _, Some(Content::Table)) => t("packs.tableForced"),
-            (_, _, Some(Content::Rarity)) => t("packs.rarityForced"),
-            (_, _, Some(Content::Cards)) => if count == 5 { t("packs.compositionComplete") } else { tf("packs.cardsRemaining", &[("count", &(5 - count)), ("plural", &if 5 - count > 1 { "s" } else { "" })]) },
-            _ => t("packs.continue"),
-        }
+    /// Saves the rule shown once it is complete. Until then, and while a
+    /// nonstandard rule is being counted, the game keeps the previous one.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let counting = self.mode == Mode::Custom && self.pool.is_none();
+        if !self.unsaved || self.saving || counting || self.missing().is_some() { return }
+        self.unsaved = false;
+        let rule = self.rule();
+        if essence(&rule) == essence(&self.saved) { return }
+        self.saving = true;
+        spawn_api(cx, &self.api, move |api| api.save_pack_rule(&rule), |this: &mut Self, result, cx| {
+            this.saving = false;
+            match result {
+                Ok(rule) => this.saved = rule,
+                Err(error) => this.error = error.to_string(),
+            }
+            // Something may have changed meanwhile.
+            this.save(cx);
+        });
+    }
+
+    fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let expansion = self.shown().map(|pack| pack.expansion_id.clone()).unwrap_or_default();
+        let library = cx.new(|cx| CardLibrary::new(self.api.clone(), &expansion, window, cx));
+        let events = cx.subscribe(&library, |this: &mut Self, _, event: &LibraryEvent, cx| match event {
+            LibraryEvent::Picked(card) => { let card = card.clone(); this.edit(cx, |this| if this.five.len() < CARDS { this.five.push(card) }) }
+            LibraryEvent::Error(error) => { this.error = error.clone(); cx.notify() }
+        });
+        self.library = Some((library, events));
+        self.edit(cx, |this| this.mode = Mode::Cards);
+    }
+
+    fn sync_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(studio) = &self.studio else { return };
+        let base = self.api.base.clone();
+        let codes = RARITIES.map(|rarity| rarity.1);
+        let packs = studio.packs.iter().map(|pack| expansion_choice(&pack.id, &pack.name, &pack.logo_url, &base)).collect();
+        forms::set_choices(&self.pack_menu, packs, &self.pack, window, cx);
+        let kinds = offered(&studio.packs, &KINDS, |pack| &pack.table_kinds).iter().map(|kind| kind_choice(kind, &base)).collect();
+        forms::set_choices(&self.kind_menu, kinds, &self.draft.table_kind, window, cx);
+        let rarities = offered(&studio.packs, &codes, |pack| &pack.rarities).into_iter().map(|code| {
+            let known = RARITIES.iter().find(|rarity| rarity.1 == code).map(|rarity| rarity_choice(rarity.0, &base));
+            Choice { value: code.clone().into(), ..known.unwrap_or_else(|| Choice::new(code.clone(), code)) }
+        }).collect();
+        forms::set_choices(&self.rarity_menu, rarities, &self.draft.rarity, window, cx);
+
+        let limits = &studio.limits;
+        self.packs_field.update(cx, |field, cx| field.show(self.draft.return_pack_count, Steps::List(limits.pack_counts.clone()), cx));
+        self.cards_field.update(cx, |field, cx| field.show(self.draft.illegal.card_count, Steps::Range { min: 1, max: limits.max_cards, step: 1 }, cx));
+
+        // The filter menus stay on their first line, which names what they add.
+        let filters = &self.draft.illegal;
+        let first = |none: bool, all: &str, add: &str| std::iter::once(Choice::new("", t(if none { all } else { add })));
+        let chosen = |list: &Option<Vec<String>>, id: &String| list.as_ref().is_some_and(|list| list.contains(id));
+        let expansions = first(filters.expansion_ids.iter().flatten().next().is_none(), "wonder.allExpansions", "packs.addExpansion")
+            .chain(studio.filters.expansions.iter().flatten().filter(|e| !chosen(&filters.expansion_ids, &e.id)).map(|e| expansion_choice(&e.id, &e.name, &e.logo_url, &base))).collect();
+        forms::set_choices(&self.filter_expansion, expansions, "", window, cx);
+        let rarities = first(filters.rarities.iter().flatten().next().is_none(), "wonder.allRarities", "packs.addRarity")
+            .chain(studio.filters.rarities.iter().flatten().filter(|r| !filters.rarities.iter().flatten().any(|v| *v == r.value)).map(|r| rarity_choice(r.value, &base))).collect();
+        forms::set_choices(&self.filter_rarity, rarities, "", window, cx);
+        let kinds = first(filters.card_kinds.iter().flatten().next().is_none(), "packs.allCardKinds", "packs.addCardKind")
+            .chain(studio.filters.card_kinds.iter().flatten().filter(|k| !chosen(&filters.card_kinds, k)).map(|k| Choice::new(k.clone(), card_kind(k)))).collect();
+        forms::set_choices(&self.filter_kind, kinds, "", window, cx);
     }
 }
 
-// Inputs whose values follow the loaded rule are synchronised on render (needs the window).
+fn card_kind(kind: &str) -> String { match kind { "pokemon" => t("packs.pokemon"), "trainer" => t("packs.trainer"), _ => kind.to_owned() } }
+
+/// The pictures of a menu entry, for a chosen filter.
+fn pictures(choice: &Choice) -> Option<Div> {
+    let (width, height) = choice.picture_size;
+    (!choice.pictures.is_empty()).then(|| div().flex().flex_none().items_center().children(choice.pictures.iter().map(|picture| img(SharedString::from(picture.0.clone())).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain))))
+}
+
 impl PacksPage {
-    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rule) = self.rule.clone() else { return };
-        forms::set_text(&self.return_count, &rule.return_pack_count.to_string(), window, cx);
-        forms::set_text(&self.card_count, &rule.illegal.card_count.to_string(), window, cx);
-        forms::set_text(&self.seed, &rule.fixed_seed.map(|s| s.to_string()).unwrap_or_default(), window, cx);
+    /// The pack and what it gives: an example, or the five cards.
+    fn render_pack(&self, side: f32, height: f32, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        const ART: f32 = 150.;
+        let k = Scale(side / 686.);
+        let pack = self.shown().cloned().unwrap_or_default();
+        let cards = if self.mode == Mode::Cards { self.five.clone() } else { self.sample.as_ref().map(|s| s.cards.clone()).unwrap_or_default() };
+        let places = if self.mode == Mode::Cards { CARDS } else { cards.len().max(CARDS) };
+
+        // The game's picture leaves empty room at both sides of the pack.
+        let art = div().relative().flex_none().w(px(ART * 0.58)).h(px(ART)).overflow_hidden()
+            .child(div().absolute().top_0().left(px(-ART * 0.21)).size(px(ART)).flex().child(if pack.image_url.is_empty() { icon("pack-studio", ART * 0.4, look.soft).m_auto().into_any_element() } else { kit::remote_image(&pack.image_url, &self.api.base, p) }));
+        let top = div().flex().items_center().gap(px(14.)).child(art)
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(14.))
+                .when(!pack.logo_url.is_empty(), |d| d.child(div().h(px(78.)).w_full().flex().child(kit::remote_image(&pack.logo_url, &self.api.base, p))))
+                .child(forms::select(&self.pack_menu).menu_width(px(460.)).menu_max_h(px(480.)).search_placeholder(t("packs.searchPack"))));
+
+        let gap = if places > 20 { 4. } else { 9. };
+        let room = (side - 28. - 28., (height - 28. - ART - 12. - 28. - 12. - 36. - 44.).max(150.));
+        let (columns, width) = arrange(places, room.0, room.1, gap);
+        let size = |d: Div| d.relative().flex_none().w(px(width)).h(px(width * CARD.1 / CARD.0));
+        let small = Scale(width / CARD.0);
+        let grid = (0..places).map(|i| match cards.get(i) {
+            Some(card) => {
+                let label = card.name.clone();
+                size(div()).id(("card", i)).child(card_art(&card.image_url, &self.api.base, false, small, look, p))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .when(self.mode == Mode::Cards, |d| d.child(remove_cross(("remove", i), look, p).absolute().bottom(px(-6.)).right(px(-6.))
+                        .on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |this| { this.five.remove(i); })))))
+                    .into_any_element()
+            }
+            None if self.mode == Mode::Cards => size(div()).id(("empty", i)).flex().items_center().justify_center().rounded(small.u(12.)).border_2().border_dashed().border_color(p.control_border)
+                .child(icon("plus", 44. * small.0, p.muted))
+                .when(self.library.is_none(), |d| d.cursor_pointer().hover({ let c = p.brand; move |s| s.border_color(c) }).on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx))))
+                .into_any_element(),
+            None => size(div()).child(kit::skeleton(p).size_full()).into_any_element(),
+        }).collect::<Vec<_>>();
+        let grid = div().flex().flex_wrap().justify_center().gap(px(gap)).max_w(px(columns as f32 * (width + gap) - gap + 1.)).children(grid);
+        let foot = div().flex().items_center().justify_between().h(px(36.)).pl(px(6.))
+            .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(t(if self.mode == Mode::Cards { "packs.yourCards" } else { "packs.example" })))
+            .child(if self.mode != Mode::Cards {
+                kit::button("another", Kind::Quiet, t("packs.another"), Some("refresh-cw"), self.draft.fixed_seed.is_some(), p)
+                    .when(self.draft.fixed_seed.is_none(), |d| d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
+            } else if self.library.is_none() {
+                kit::button("choose", Kind::Quiet, t("packs.chooseCards"), Some("wallet-cards"), false, p).on_click(cx.listener(|this, _, window, cx| this.open_library(window, cx)))
+            } else { div().id("none") });
+
+        // A pack without the draw asked for is opened normally.
+        let lacks = |values: &Option<Vec<String>>, value: &str| !values.iter().flatten().any(|v| v == value);
+        let note = match self.mode {
+            Mode::Cards => "packs.othersNote",
+            Mode::Table if lacks(&pack.table_kinds, &self.draft.table_kind) => "packs.fallbackNote",
+            Mode::Rarity if lacks(&pack.rarities, &self.draft.rarity) => "packs.fallbackNote",
+            _ => "packs.everyoneNote",
+        };
+        let live = essence(&self.saved) == essence(&self.rule());
+        let status = match self.missing() {
+            Some(missing) => div().flex().flex_col().items_center()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(if self.mode == Mode::Cards { p.ink } else { p.danger }).child(missing))
+                .child(t("packs.untilComplete")),
+            None => div().flex().items_center().justify_center().gap(px(8.))
+                .child(div().size(px(18.)).flex().flex_none().items_center().justify_center().rounded_full().bg(cyan()).when(!live, |d| d.opacity(0.35)).child(icon("check", 12., white())))
+                .child(div().child(t(note))),
+        };
+        div().w(px(side)).flex_none().flex().flex_col().gap(px(12.))
+            .child(div().flex().flex_col().gap(px(12.)).p(px(14.)).rounded(k.u(48.)).bg(look.panel).shadow(k.raised(look, 16.))
+                .child(top)
+                .child(div().relative().rounded(k.u(40.)).p(px(14.)).flex().justify_center().shadow(k.sunk(look)).child(grid))
+                .child(foot))
+            .child(status.w_full().text_center().text_size(px(12.)).text_color(p.muted))
     }
-}
 
-fn step(number: AnyElement, title: String, hint: String, body: impl IntoElement, p: &Palette) -> Div {
-    div().rounded(px(14.)).border_1().border_color(p.line).bg(p.panel)
-        .child(div().flex().items_start().gap(px(16.)).p(px(24.)).border_b_1().border_color(p.line)
-            .child(div().size(px(36.)).flex_none().rounded_full().bg(p.brand_soft).text_color(p.brand_dark).flex().items_center().justify_center().text_size(px(14.)).font_weight(FontWeight::EXTRA_BOLD).child(number))
-            .child(div().flex().flex_col().gap(px(4.)).child(div().text_size(px(18.)).font_weight(FontWeight::EXTRA_BOLD).child(title)).child(div().text_size(px(12.)).text_color(p.muted).child(hint))))
-        .child(div().p(px(24.)).child(body))
-}
+    /// A kind of draw: clicking anywhere on its tile selects it.
+    fn tile(&self, mode: Mode, glyph: AnyElement, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let selected = self.mode == mode;
+        let live = Mode::of(&self.saved) == mode;
+        panel(p).id(mode.key()).flex_1().min_w(px(260.)).px(px(14.)).py(px(12.)).gap(px(10.)).cursor_pointer()
+            .when(selected, |d| d.shadow(chosen_frame(Scale(0.42))))
+            .when(!selected, |d| d.hover({ let c = p.control_border; move |s| s.border_color(c) }))
+            .on_click(cx.listener(move |this, _, _, cx| if this.mode != mode { this.edit(cx, |this| this.mode = mode) }))
+            .child(div().flex().items_center().gap(px(11.))
+                .child(div().size(px(36.)).flex().flex_none().items_center().justify_center().rounded_full().bg(look.panel).shadow(Scale(0.5).raised(look, 7.)).child(glyph))
+                .child(div().flex_1().min_w_0()
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(mode.title()))
+                    .child(div().text_size(px(11.5)).line_height(px(15.)).text_color(p.muted).child(mode.hint())))
+                .when(live, |d| d.child(div().flex_none().px(px(9.)).py(px(2.)).rounded_full().bg(cyan()).text_color(white()).text_size(px(11.)).font_weight(FontWeight::BOLD).child(t("packs.live")))))
+    }
 
-fn choice(id: &'static str, active: bool, name: &str, title: String, detail: String, accent: Hsla, p: &Palette) -> Stateful<Div> {
-    div().id(id).flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(14.)).min_h(px(96.)).p(px(16.)).rounded(px(12.)).border_1().cursor_pointer()
-        .border_color(if active { p.brand } else { p.line }).bg(if active { p.brand_soft } else { p.panel })
-        .hover({ let (b, h) = (p.control_border, p.surface_hover); move |s| if active { s } else { s.border_color(b).bg(h) } })
-        .child(div().size(px(40.)).flex_none().rounded(px(10.)).bg(if active { p.panel } else { p.brand_soft }).flex().items_center().justify_center().child(icon(name, 20., accent)))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).child(div().text_size(px(14.)).font_weight(FontWeight::EXTRA_BOLD).child(title)).child(div().text_size(px(11.)).text_color(p.muted).line_height(px(16.)).child(detail)))
-        .child(icon(if active { "check" } else { "chevron-right" }, 18., if active { p.brand } else { p.muted }))
-}
+    fn render_custom(&self, studio: &PackStudio, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let filters = &self.draft.illegal;
+        let number = |title: &str, field: &Entity<NumberField>| div().flex().items_center().gap(px(10.))
+            .child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(t(title))).child(field.clone());
+        let (boosters, cards) = (number("packs.boosters", &self.packs_field), number("packs.cardsPerPack", &self.cards_field));
+        let raise = div().id("raise-limits").self_start().text_size(px(12.)).text_color(p.muted).underline().cursor_pointer()
+            .hover({ let c = p.brand; move |s| s.text_color(c) }).child(t("packs.raiseLimits"))
+            .on_click(cx.listener(|_, _, _, cx| { cx.stop_propagation(); cx.emit(PageEvent::GameMod("boosters")) }));
+        let duplicates = div().flex().items_center().gap(px(10.))
+            .child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(t("packs.duplicates")))
+            .child(kit::switch("duplicates", filters.allow_duplicates, p).on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.edit(cx, |this| this.filter(|f| f.allow_duplicates = !f.allow_duplicates)) })));
 
-fn switch_row(id: &'static str, on: bool, title: String, hint: String, p: &Palette) -> Stateful<Div> {
-    div().id(id).flex().items_center().gap(px(12.)).cursor_pointer()
-        .child(kit::switch(SharedString::from(format!("{id}-switch")), on, p))
-        .child(div().flex().flex_col().child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).child(title)).child(div().text_size(px(10.)).text_color(p.muted).child(hint)))
+        // The chosen filters, each with a cross.
+        let base = &self.api.base;
+        let mut chips: Vec<Stateful<Div>> = Vec::new();
+        let chip = |id: String, choice: Choice| {
+            let shown = pictures(&choice).map(IntoElement::into_any_element).unwrap_or_else(|| div().child(choice.label.clone()).into_any_element());
+            let label = choice.label.clone();
+            div().id(SharedString::from(id)).h(px(28.)).pl(px(10.)).pr(px(8.)).flex().flex_none().items_center().gap(px(6.)).rounded_full().bg(p.surface_raised).text_size(px(12.)).cursor_pointer()
+                .hover({ let c = p.surface_hover; move |s| s.bg(c) }).child(shown).child(icon("x", 11., p.muted))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        };
+        for id in filters.expansion_ids.iter().flatten().cloned() {
+            let known = studio.filters.expansions.iter().flatten().find(|e| e.id == id);
+            let choice = known.map_or_else(|| Choice::new(id.clone(), id.clone()), |e| Choice { picture_size: (50., 22.), ..expansion_choice(&e.id, &e.name, &e.logo_url, base) });
+            chips.push(chip(format!("without-{id}"), choice).on_click(cx.listener(move |this, _, _, cx| { let id = id.clone(); this.edit(cx, |this| this.filter(|f| toggle(&mut f.expansion_ids, id))) })));
+        }
+        for value in filters.rarities.iter().flatten().copied() {
+            chips.push(chip(format!("without-{value}"), rarity_choice(value, base)).on_click(cx.listener(move |this, _, _, cx| this.edit(cx, |this| this.filter(|f| toggle(&mut f.rarities, value))))));
+        }
+        for kind in filters.card_kinds.iter().flatten().cloned() {
+            chips.push(chip(format!("without-{kind}"), Choice::new(kind.clone(), card_kind(&kind))).on_click(cx.listener(move |this, _, _, cx| { let kind = kind.clone(); this.edit(cx, |this| this.filter(|f| toggle(&mut f.card_kinds, kind))) })));
+        }
+        let pool = self.sample.as_ref().filter(|_| self.mode == Mode::Custom).map(|sample| sample.pool);
+        let menu = |state: &ChoiceState| div().flex_1().min_w(px(170.)).child(forms::select(state).menu_width(px(330.)).menu_max_h(px(420.)).search_placeholder(t("wonder.searchExpansion")));
+        self.tile(Mode::Custom, icon("settings", 20., look.soft).into_any_element(), look, p, cx)
+            .child(div().flex().flex_wrap().gap_x(px(28.)).gap_y(px(8.)).children([boosters, cards].map(|d| d.flex_1().min_w(px(200.)))).child(duplicates.flex_none().w(px(170.))))
+            .child(raise)
+            .child(div().flex().flex_wrap().gap(px(10.)).child(menu(&self.filter_expansion)).child(menu(&self.filter_rarity)).child(menu(&self.filter_kind)))
+            .child(div().flex().flex_wrap().items_center().gap(px(6.)).min_h(px(28.)).children(chips)
+                .children(pool.map(|pool| div().ml_auto().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if self.missing().is_some() { p.danger } else { p.muted })
+                    .child(if pool == 1 { t("packs.poolOne") } else { tf("packs.pool", &[("count", &pool)]) }))))
+    }
+
+    fn render_tiles(&self, studio: &PackStudio, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let glyph = |name: &str| icon(name, 20., look.soft).into_any_element();
+        let star = |name: &str, stand_in: &str| div().size(px(26.)).flex().items_center().justify_center().child(match game_icons::small_picture(name, &self.api.base) {
+            Some(url) => img(SharedUri::from(url)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            None => icon(stand_in, 20., look.soft).into_any_element(),
+        }).into_any_element();
+        let row = || div().flex().flex_wrap().gap(px(12.));
+        let chosen = self.five.iter().map(|card| div().flex_none().w(px(28.)).h(px(39.)).flex().child(kit::remote_image(&card.image_url, &self.api.base, p)));
+        let official = self.tile(Mode::Official, glyph("pack-studio"), look, p, cx);
+        let table = self.tile(Mode::Table, star("cmn_icn_rarity_03", "award"), look, p, cx).child(forms::select(&self.kind_menu));
+        let rarity = self.tile(Mode::Rarity, star("cmn_icn_rarity_04", "items"), look, p, cx).child(forms::select(&self.rarity_menu).menu_max_h(px(460.)));
+        let cards = self.tile(Mode::Cards, glyph("wallet-cards"), look, p, cx).child(div().flex().items_center().gap(px(5.)).min_h(px(40.)).children(chosen)
+            .child(kit::button("pick-cards", Kind::Secondary, t(if self.five.is_empty() { "packs.chooseCards" } else { "packs.changeCards" }), None, false, p).ml_auto().min_h(px(36.)).text_size(px(12.5))
+                .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.open_library(window, cx) }))));
+        let option = || panel(p).flex_1().min_w(px(260.)).px(px(14.)).py(px(10.)).justify_center();
+        let free = kit::switch("free", self.draft.free_openings, p).on_click(cx.listener(|this, _, _, cx| this.edit(cx, |this| this.draft.free_openings = !this.draft.free_openings)));
+        div().flex().flex_col().gap(px(12.))
+            .child(row().child(official).child(cards))
+            .child(row().child(table).child(rarity))
+            .child(self.render_custom(studio, look, p, cx).w_full())
+            .child(div().pt(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(t("packs.always")))
+            .child(row()
+                .child(option().child(switch_row(None, t("packs.free"), t("packs.freeHint"), free, p)))
+                .child(option().child(div().flex().items_center().gap(px(10.))
+                    .child(div().flex_1().min_w_0().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("packs.seed"))).child(div().text_size(px(11.5)).text_color(p.muted).child(t("packs.seedHint"))))
+                    .child(div().w(px(120.)).flex_none().child(forms::input(&self.seed))))))
+    }
 }
 
 impl Render for PacksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        if self.pending_inputs { self.pending_inputs = false; self.sync_inputs(window, cx) }
-        let (Some(studio), Some(rule), Some(pack)) = (self.studio.clone(), self.rule.clone(), self.selected_pack().cloned()) else {
-            return div().size_full().min_h(px(400.)).flex().items_center().justify_center().text_color(p.muted).child(t("packs.loading")).into_any_element();
+        let look = Look::new(&p, game_icons::font(cx));
+        if std::mem::take(&mut self.pending_menus) { self.sync_menus(window, cx) }
+        if std::mem::take(&mut self.pending_seed) { forms::set_text(&self.seed, &self.draft.fixed_seed.map(|seed| seed.to_string()).unwrap_or_default(), window, cx) }
+        const GAP: f32 = 30.;
+        let width = (kit::width(cx) - kit::sidebar_width(cx) - 56.).clamp(600., 1360.);
+        // The application's top bar, the header and its line take the rest.
+        let height = f32::from(window.viewport_size().height) - 69. - HEADER - 4. - 2. * PAGE_MARGIN;
+        let side = (width * 0.36).clamp(280., 440.).floor();
+        let status = capsule("check", cyan(), if self.studio.is_some() { tf("packs.inGame", &[("mode", &Mode::of(&self.saved).title())]) } else { String::new() }, &look);
+        let title = t(if self.library.is_some() { "packs.cards" } else { "packs.title" });
+        let head = header(title, HEADER, status, &look, &p)
+            .when(self.library.is_some(), |d| d.child(header_side(HEADER).left(px(28.)).child(kit::button("back", Kind::Secondary, t("wonder.back"), Some("chevron-left"), false, &p)
+                .on_click(cx.listener(|this, _, _, cx| { this.library = None; cx.notify() })))));
+        let page = div().size_full().flex().flex_col().bg(p.paper).text_color(p.ink).child(head)
+            .when(!self.error.is_empty(), |d| d.child(div().px(px(28.)).pt(px(16.)).child(error_box(&self.error))));
+        let Some(studio) = self.studio.clone() else {
+            return page.child(div().py(px(60.)).flex().items_center().justify_center().gap(px(12.)).text_color(p.muted).child(kit::spinner(18., p.muted)).child(t("common.loading")));
         };
-        let slots = self.slots();
-        let journey = self.journey();
-        let index = journey.iter().position(|s| *s == self.screen).unwrap_or(0);
-        let number = (index + 1).to_string();
-        let progress = (index + 1) as f32 / journey.len() as f32;
-        let packs = studio.packs.clone();
-        let tables = all_values(&packs, |x| x.table_kinds.as_ref());
-        let rarities = all_values(&packs, |x| x.rarities.as_ref());
-        let illegal = self.experience == Some(Experience::Illegal);
-        let preview_title = if illegal { t("packs.illegalTitle") } else if self.path == Some(Path::Forced) && self.content == Some(Content::Cards) { pack.name.clone() } else { t("packs.allPacks") };
-        let preview_detail = if illegal {
-            tf("packs.previewIllegal", &[("packs", &rule.return_pack_count), ("packsPlural", &if rule.return_pack_count > 1 { "s" } else { "" }), ("cards", &rule.illegal.card_count), ("cardsPlural", &if rule.illegal.card_count > 1 { "s" } else { "" })])
-        } else { self.completion() };
-        let num = |text: String| div().child(text).into_any_element();
-
-        // Header.
-        let armed = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(8.)).rounded_full().border_1()
-            .border_color(if self.saved { p.brand } else { p.line }).bg(if self.saved { p.brand_soft } else { p.panel })
-            .child(div().size(px(8.)).rounded_full().bg(if self.saved { p.brand } else { p.neutral_dot }))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(if self.saved { p.brand_dark } else { p.muted }).child(t(if self.saved { "packs.armed" } else { "packs.draft" })));
-        let heading = div().mb(px(24.)).flex().items_center().justify_between().gap(px(24.))
-            .child(div().flex().flex_col()
-                .child(div().text_size(px(10.)).font_weight(FontWeight::EXTRA_BOLD).text_color(p.brand).child(t("packs.ruleAllAccounts").to_uppercase()))
-                .child(kit::heading(t("packs.title"), &p))
-                .child(div().mt(px(8.)).text_size(px(14.)).text_color(p.muted).child(t("packs.headingHint"))))
-            .child(armed);
-
-        // Wizard navigation.
-        let nav_button = |id: &'static str, name: &str, label: String, disabled: bool| div().id(id).flex().items_center().gap(px(6.)).h(px(34.)).px(px(10.)).rounded(px(8.)).border_1().border_color(p.line).bg(p.panel)
-            .text_size(px(12.)).font_weight(FontWeight::BOLD).child(icon(name, 15., p.ink)).child(label)
-            .when(disabled, |d| d.opacity(0.55)).when(!disabled, |d| d.cursor_pointer().hover({ let h = p.surface_hover; move |s| s.bg(h) }));
-        let at_start = self.screen == Screen::Mode;
-        let nav = div().mb(px(16.)).flex().items_center().gap(px(16.)).p(px(12.)).rounded(px(12.)).border_1().border_color(p.line).bg(p.panel)
-            .child(nav_button("back", "chevron-left", t("packs.back"), at_start).when(!at_start, |d| d.on_click(cx.listener(|this, _, _, cx| this.back(cx)))))
-            .child(nav_button("restart", "rotate-ccw", t("packs.start"), at_start).when(!at_start, |d| d.on_click(cx.listener(|this, _, _, cx| this.go(Screen::Mode, cx)))))
-            .child(div().flex().flex_col().child(div().text_size(px(10.)).text_color(p.muted).child(t(if illegal && self.screen == Screen::Illegal { "packs.freeform" } else { "packs.guided" })))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::EXTRA_BOLD).child(screen_label(self.screen))))
-            .when(self.screen != Screen::Illegal, |d| d
-                .child(div().flex_1().h(px(6.)).rounded_full().bg(p.surface_raised).child(div().h_full().rounded_full().bg(p.brand).w(relative(progress))))
-                .child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).child(format!("{}/{}", index + 1, journey.len()))));
-
-        let content: AnyElement = match self.screen {
-            Screen::Mode => step(num(number.clone()), t("packs.chooseMode"), t("packs.chooseModeHint"), div().flex().gap(px(12.)).when(kit::width(cx) <= 1180., |d| d.flex_col())
-                .child(choice("standard", self.experience == Some(Experience::Standard), "shield-check", t("packs.normalMode"), t("packs.normalDetail"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_experience(Experience::Standard, cx))))
-                .child(choice("illegal", illegal, "flame", t("packs.illegalMode"), t("packs.illegalDetail"), p.danger, &p).on_click(cx.listener(|this, _, _, cx| this.choose_experience(Experience::Illegal, cx)))), &p).into_any_element(),
-            Screen::Strategy => step(num(number.clone()), t("packs.strategyTitle"), t("packs.strategyHint"), div().flex().gap(px(12.)).when(kit::width(cx) <= 1180., |d| d.flex_col())
-                .child(choice("official", self.path == Some(Path::Official), "dices", t("packs.realOdds"), t("packs.realOddsHint"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_path(Path::Official, cx))))
-                .child(choice("forced", self.path == Some(Path::Forced), "sparkles", t("packs.forceResult"), t("packs.forceResultHint"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_path(Path::Forced, cx)))), &p).into_any_element(),
-            Screen::Recipe => step(num(number.clone()), t("packs.recipeTitle"), t("packs.recipeHint"), div().flex().flex_col().gap(px(10.))
-                .child(choice("table", self.content == Some(Content::Table), "layers", t("packs.oneTable"), t("packs.oneTableHint"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_content(Content::Table, cx))))
-                .child(choice("rarity", self.content == Some(Content::Rarity), "dices", t("packs.oneRarity"), t("packs.oneRarityHint"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_content(Content::Rarity, cx))))
-                .child(choice("cards", self.content == Some(Content::Cards), "lock-keyhole", t("packs.fiveCards"), t("packs.fiveCardsHint"), p.brand, &p).on_click(cx.listener(|this, _, _, cx| this.choose_content(Content::Cards, cx)))), &p).into_any_element(),
-            Screen::Detail => {
-                let table = self.content == Some(Content::Table);
-                let values = if table { tables.clone() } else { rarities.clone() };
-                let chips = values.into_iter().enumerate().map(|(i, v)| {
-                    let active = if table { rule.table_kind == v } else { rule.rarity == v };
-                    let label = if table { table_label(&v) } else { v.clone() };
-                    kit::chip(("detail", i), label, active, &p).min_h(px(44.)).px(px(16.)).when(active, |d| d.child(icon("check", 14., p.brand_dark)))
-                        .on_click(cx.listener(move |this, _, _, cx| { let v = v.clone(); this.update_rule(|r| if table { r.table_kind = v } else { r.rarity = v }, cx); this.go(Screen::Review, cx) }))
-                }).collect::<Vec<_>>();
-                step(num(number.clone()), t(if table { "packs.tableQuestion" } else { "packs.rarityQuestion" }), t("packs.forceFallbackHint"), div().flex().flex_wrap().gap(px(10.)).children(chips), &p).into_any_element()
-            }
-            Screen::Pack => {
-                let query = forms::text(&self.pack_query, cx).to_lowercase();
-                let tiles = packs.iter().filter(|x| format!("{}{}{}", x.name, x.expansion_id, x.id).to_lowercase().contains(&query)).map(|x| {
-                    let chosen = x.id == pack.id;
-                    let choose = x.clone();
-                    div().id(SharedString::from(format!("pack-{}", x.id))).relative().w(px(150.)).p(px(8.)).rounded(px(10.)).border_1().cursor_pointer()
-                        .border_color(if chosen { p.brand } else { p.line }).bg(if chosen { p.brand_soft } else { p.panel })
-                        .hover({ let (b, h) = (p.control_border, p.surface_hover); move |s| if chosen { s } else { s.border_color(b).bg(h) } })
-                        .child(div().h(px(112.)).rounded(px(6.)).overflow_hidden().bg(p.tint).p(px(8.)).child(kit::remote_image(&x.image_url, &self.api.base, &p)))
-                        .child(div().mt(px(8.)).truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(x.name.clone()))
-                        .child(div().mt(px(2.)).truncate().text_size(px(9.)).text_color(p.muted).child(x.expansion_id.clone()))
-                        .when(chosen, |d| d.child(div().absolute().right(px(8.)).top(px(8.)).size(px(20.)).rounded_full().bg(p.brand).flex().items_center().justify_center().child(icon("check", 12., p.on_brand))))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_pack(choose.clone(), cx)))
-                }).collect::<Vec<_>>();
-                step(num(number.clone()), t("packs.pickPackTitle"), t("packs.pickPackHint"), div().flex().flex_col().gap(px(16.))
-                    .child(div().w(px(320.)).child(forms::input(&self.pack_query).prefix(icon("search", 18., p.muted))))
-                    .child(div().flex().flex_wrap().gap(px(8.)).children(tiles)), &p).into_any_element()
-            }
-            Screen::Cards => {
-                let complete = slots.len() == 5;
-                let library = match &self.catalog {
-                    None => div().grid().grid_cols(if kit::narrow(cx) { 3 } else if kit::compact(cx) { 4 } else { 5 }).gap(px(8.)).children((0..15).map(|_| kit::skeleton(&p).h(px(170.)))),
-                    Some(catalog) => {
-                        let full = slots.len() >= 5;
-                        let cards = catalog.items.clone().unwrap_or_default().into_iter().enumerate().map(|(i, card)| {
-                            let count = slots.iter().filter(|s| s.card_id == card.id).count();
-                            let add = card.clone();
-                            div().id(("lib", i)).relative().min_w_0().p(px(8.)).rounded(px(8.)).border_1()
-                                .border_color(if count > 0 { p.brand } else { p.line }).bg(if count > 0 { p.brand_soft } else { p.panel })
-                                .when(full, |d| d.opacity(0.55)).when(!full, |d| d.cursor_pointer().hover({ let b = p.brand; move |s| s.border_color(b) }).on_click(cx.listener(move |this, _, _, cx| this.add_card(add.clone(), cx))))
-                                .child(div().relative().h(px(120.)).rounded(px(6.)).overflow_hidden().bg(p.tint).child(kit::remote_image(&card.image_url, &self.api.base, &p))
-                                    .when(count > 0, |d| d.child(div().absolute().right(px(4.)).top(px(4.)).rounded(px(4.)).bg(p.brand).px(px(6.)).py(px(2.)).text_size(px(9.)).font_weight(FontWeight::BOLD).text_color(p.on_brand).child(format!("x{count}")))))
-                                .child(div().mt(px(6.)).truncate().text_size(px(10.)).font_weight(FontWeight::BOLD).child(card.name.clone()))
-                                .child(div().flex().justify_between().child(div().truncate().text_size(px(8.)).text_color(p.muted).child(card.meta.clone())).child(div().text_size(px(8.)).font_weight(FontWeight::EXTRA_BOLD).child(format!("R{}", card.rarity))))
-                        }).collect::<Vec<_>>();
-                        let (page, pages) = (catalog.page, catalog.total_pages.max(1));
-                        let pager = |id: &'static str, label: String, name: &str, disabled: bool, delta: i64, cx: &mut Context<Self>| {
-                            let b = div().id(id).flex().items_center().gap(px(4.)).h(px(36.)).px(px(12.)).rounded(px(6.)).border_1().border_color(p.line).bg(p.panel).text_size(px(12.)).font_weight(FontWeight::BOLD).child(icon(name, 16., p.ink)).child(label);
-                            if disabled { b.opacity(0.55) } else { b.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| { this.card_page += delta; this.load_cards(false, cx) })) }
-                        };
-                        div().flex().flex_col()
-                            .child(div().grid().grid_cols(if kit::narrow(cx) { 3 } else if kit::compact(cx) { 4 } else { 5 }).gap(px(8.)).children(cards))
-                            .child(div().mt(px(16.)).flex().items_center().justify_center().gap(px(20.))
-                                .child(pager("cprev", t("common.previous"), "chevron-left", page <= 1, -1, cx))
-                                .child(div().text_size(px(12.)).text_color(p.muted).child(tf("packs.pageSummary", &[("page", &page), ("pages", &pages), ("count", &catalog.total)])))
-                                .child(pager("cnext", t("common.next"), "chevron-right", page >= pages, 1, cx)))
-                    }
-                };
-                let rarity_chips = self.catalog.as_ref().and_then(|c| c.rarities.clone()).unwrap_or_default();
-                let mut chips = vec![kit::chip("r-all", t("packs.allRarities"), self.card_rarity == 0, &p).on_click(cx.listener(|this, _, _, cx| { this.card_rarity = 0; this.card_page = 1; this.load_cards(false, cx) }))];
-                chips.extend(rarity_chips.into_iter().map(|r| kit::chip(SharedString::from(format!("r-{r}")), format!("R{r}"), self.card_rarity == r, &p)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.card_rarity = r; this.card_page = 1; this.load_cards(false, cx) }))));
-                step(num(number.clone()), t("packs.addFive"), tf("packs.catalogLimited", &[("expansion", &pack.expansion_id)]), div().flex().flex_col().gap(px(16.))
-                    .child(div().flex().items_center().gap(px(12.)).p(px(12.)).rounded(px(8.)).bg(p.tint)
-                        .child(div().flex_1().child(forms::input(&self.card_query).prefix(icon("search", 18., p.muted))))
-                        .child(div().flex().flex_col().items_end().child(div().text_size(px(16.)).font_weight(FontWeight::EXTRA_BOLD).child(format!("{}/5", slots.len()))).child(div().text_size(px(10.)).text_color(p.muted).child(t("packs.cardsChosen")))))
-                    .child(div().flex().flex_wrap().gap(px(8.)).children(chips))
-                    .child(library)
-                    .when(complete, |d| d.child(div().flex().items_center().justify_between().p(px(12.)).rounded(px(8.)).bg(p.brand_soft)
-                        .child(div().flex().items_center().gap(px(8.)).text_color(p.brand_dark).font_weight(FontWeight::BOLD).child(icon("check", 16., p.brand_dark)).child(t("packs.compositionsReady")))
-                        .child(kit::button("to-review", kit::Kind::Primary, t("packs.reviewRule"), None, false, &p).on_click(cx.listener(|this, _, _, cx| this.go(Screen::Review, cx)))))), &p).into_any_element()
-            }
-            Screen::Review => step(num(number.clone()), t("packs.reviewTitle"), t("packs.reviewHint"), div().flex().flex_col().gap(px(20.))
-                .child(div().flex().items_center().gap(px(14.)).p(px(16.)).rounded(px(12.)).bg(p.brand_soft)
-                    .child(div().size(px(36.)).rounded_full().bg(p.brand).flex().items_center().justify_center().child(icon("check", 18., p.on_brand)))
-                    .child(div().flex().flex_col().child(div().text_size(px(14.)).font_weight(FontWeight::EXTRA_BOLD).child(preview_detail.clone())).child(div().text_size(px(12.)).text_color(p.muted).child(format!("{} {}", preview_title, t("packs.normalSuffix"))))))
-                .child(self.options(&rule, &p, cx))
-                .child(self.arm_button(t("packs.arm"), &p, cx)), &p).into_any_element(),
-            Screen::Illegal => self.render_illegal(&rule, &studio, &p, cx),
-        };
-
-        let preview = self.render_preview(&rule, &slots, &pack, preview_title, preview_detail, &p, cx);
-        div().p(px(32.)).flex().flex_col()
-            .child(heading)
-            // Web: preview 300px under 1180px, stacked under the wizard under 900px.
-            .child(div().flex().items_start().gap(px(20.)).when(kit::narrow(cx), |d| d.flex_col().items_stretch())
-                .child(div().flex_1().min_w_0().flex().flex_col().child(nav).child(content))
-                .child(preview))
-            .into_any_element()
+        let left = self.render_pack(side, height, &look, &p, cx);
+        if let Some((library, _)) = &self.library {
+            library.update(cx, |library, _| library.width = width - side - GAP);
+            return page.child(div().flex_1().min_h_0().w(px(width)).mx_auto().py(px(PAGE_MARGIN)).flex().gap(px(GAP)).child(left).child(div().flex_1().min_w_0().h_full().child(library.clone())));
+        }
+        let tiles = self.render_tiles(&studio, &look, &p, cx);
+        page.child(div().id("packs").flex_1().min_h_0().overflow_y_scroll()
+            .child(div().w(px(width)).mx_auto().py(px(PAGE_MARGIN)).flex().items_start().gap(px(GAP)).child(left).child(div().flex_1().min_w_0().child(tiles))))
     }
 }
 
-impl PacksPage {
-    fn options(&self, rule: &PackRule, p: &Palette, cx: &mut Context<Self>) -> Div {
-        div().flex().items_start().gap(px(24.)).p(px(16.)).rounded(px(12.)).border_1().border_color(p.line)
-            .child(div().flex_1().child(switch_row("free", rule.free_openings, t("packs.freeOpenings"), t("packs.freeHint"), p)
-                .on_click(cx.listener(|this, _, _, cx| this.update_rule(|r| r.free_openings = !r.free_openings, cx)))))
-            .child(div().w(px(260.)).child(kit::field(format!("{} ({})", t("packs.fixedSeed"), t("packs.optional")), forms::input(&self.seed), Some(t("packs.seedHint")), p)))
+#[cfg(test)]
+mod tests {
+    use super::{arrange, essence, slots, IllegalPackRule, Mode, PackRule, CARD};
+
+    fn rule(mode: &str) -> PackRule { PackRule { mode: mode.into(), ..Default::default() } }
+
+    #[test]
+    fn a_rule_tells_its_kind_of_draw() {
+        assert_eq!([Mode::of(&rule("official")), Mode::of(&rule("table")), Mode::of(&rule("rarity")), Mode::of(&rule("illegal"))], [Mode::Official, Mode::Table, Mode::Rarity, Mode::Custom]);
+        // Five locked cards are saved as a table whose cards are all imposed.
+        assert_eq!(Mode::of(&PackRule { packs: Some(vec![slots(&["A".into()])]), ..rule("table") }), Mode::Cards);
+        assert_eq!(Mode::of(&PackRule { packs: Some(vec![Vec::new()]), ..rule("table") }), Mode::Table);
     }
 
-    fn arm_button(&self, label: String, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let disabled = !self.can_save() || self.busy || self.pool_busy;
-        let text = if self.busy { t("packs.arming") } else if self.saved { t("packs.armed") } else { label };
-        let mut b = kit::button("arm", kit::Kind::Primary, text, if self.saved { Some("check") } else { None }, disabled, p).min_h(px(44.)).px(px(24.));
-        if !disabled { b = b.on_click(cx.listener(|this, _, _, cx| this.save(cx))) }
-        div().flex().justify_end().child(b)
+    #[test]
+    fn settings_a_draw_ignores_do_not_make_another_rule() {
+        let official = PackRule { rarity: "UR".into(), return_pack_count: 10, packs: Some(vec![Vec::new()]), ..rule("official") };
+        assert_eq!(essence(&official), essence(&rule("official")));
+        assert_ne!(essence(&PackRule { free_openings: true, ..rule("official") }), essence(&rule("official")));
+        let custom = |rarities: Option<Vec<i64>>| PackRule { illegal: IllegalPackRule { rarities, ..Default::default() }, ..rule("illegal") };
+        assert_eq!(essence(&custom(Some(vec![500, 100]))), essence(&custom(Some(vec![100, 500]))));
+        assert_eq!(essence(&custom(None)), essence(&custom(Some(Vec::new()))));
+        assert_ne!(essence(&custom(None)), essence(&custom(Some(vec![100]))));
     }
 
-    fn render_illegal(&self, rule: &PackRule, studio: &PackStudio, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let illegal = &rule.illegal;
-        let expansions = illegal.expansion_ids.clone().unwrap_or_default();
-        let rarities = illegal.rarities.clone().unwrap_or_default();
-        let kinds = illegal.card_kinds.clone().unwrap_or_default();
-        let exceeds = !illegal.allow_duplicates && self.pool.map(|pool| illegal.card_count > pool).unwrap_or(false);
-        let message = match self.pool {
-            _ if self.pool_busy => t("packs.poolCalculating"),
-            None => t("packs.poolCalculating"),
-            Some(0) => t("packs.poolEmpty"),
-            Some(pool) if exceeds => tf("packs.poolTooSmall", &[("count", &pool)]),
-            Some(pool) => tf("packs.poolAvailable", &[("count", &pool), ("plural", &if pool > 1 { "s" } else { "" })]),
-        };
-        let group = |id: &'static str, title: String, count: usize, chips: Vec<Stateful<Div>>, clear: Box<dyn Fn(&mut Self, &mut Context<Self>)>, scroll: bool, cx: &mut Context<Self>| {
-            let summary = if count == 0 { t("packs.allowAll") } else { tf("packs.selected", &[("count", &count), ("suffix", &if count > 1 { "s" } else { "" })]) };
-            div().flex().flex_col().gap(px(10.)).pt(px(14.)).border_t_1().border_color(p.line)
-                .child(div().flex().items_center().justify_between()
-                    .child(div().flex().flex_col().child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).child(title)).child(div().text_size(px(10.)).text_color(p.muted).child(summary)))
-                    .when(count > 0, |d| d.child(div().id(id).px(px(10.)).py(px(6.)).rounded(px(6.)).text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(p.muted).cursor_pointer()
-                        .hover({ let h = p.surface_soft; move |s| s.bg(h) }).child(t("packs.clearAll")).on_click(cx.listener(move |this, _, _, cx| clear(this, cx))))))
-                .child(div().id(SharedString::from(format!("{id}-options"))).flex().flex_wrap().gap(px(8.)).when(scroll, |d| d.max_h(px(180.)).overflow_y_scroll()).children(chips))
-        };
-        let expansion_chips = studio.filters.expansions.clone().unwrap_or_default().into_iter().map(|x| {
-            let active = expansions.contains(&x.id);
-            let id = x.id.clone();
-            kit::chip(SharedString::from(format!("exp-{}", x.id)), if x.name.is_empty() { x.id.clone() } else { x.name.clone() }, active, p)
-                .on_click(cx.listener(move |this, _, _, cx| { let id = id.clone(); this.change_illegal(|i| toggle(i.expansion_ids.get_or_insert_with(Vec::new), id), cx) }))
-        }).collect();
-        let rarity_chips = studio.filters.rarities.clone().unwrap_or_default().into_iter().map(|x| {
-            let active = rarities.contains(&x.value);
-            let value = x.value;
-            kit::chip(SharedString::from(format!("rar-{value}")), x.label.clone(), active, p)
-                .on_click(cx.listener(move |this, _, _, cx| this.change_illegal(|i| toggle(i.rarities.get_or_insert_with(Vec::new), value), cx)))
-        }).collect();
-        let kind_chips = studio.filters.card_kinds.clone().unwrap_or_default().into_iter().map(|x| {
-            let active = kinds.contains(&x);
-            let value = x.clone();
-            kit::chip(SharedString::from(format!("kind-{x}")), kind_label(&x), active, p)
-                .on_click(cx.listener(move |this, _, _, cx| { let v = value.clone(); this.change_illegal(|i| toggle(i.card_kinds.get_or_insert_with(Vec::new), v), cx) }))
-        }).collect();
-        let error = self.pool == Some(0) || exceeds;
-        let body = div().flex().flex_col().gap(px(20.))
-            .child(div().flex().gap(px(16.))
-                .child(div().flex_1().child(kit::field(t("packs.tenOpenings"), forms::input(&self.return_count), Some(pack_count_hint(&studio.limits, rule.return_pack_count)), p)))
-                .child(div().flex_1().child(kit::field(t("packs.cardsPerPack"), forms::input(&self.card_count), Some(tf("packs.cardsPerPackHint", &[("max", &studio.limits.max_cards)])), p))))
-            .child(switch_row("dups", illegal.allow_duplicates, t("packs.allowDuplicates"), t("packs.duplicatesHint"), p)
-                .on_click(cx.listener(|this, _, _, cx| this.change_illegal(|i| i.allow_duplicates = !i.allow_duplicates, cx))))
-            .child(div().flex().flex_col().gap(px(14.)).p(px(16.)).rounded(px(12.)).border_1().border_color(p.line)
-                .child(div().flex().items_center().gap(px(10.)).child(icon("filter", 16., p.brand)).child(div().flex().flex_col().child(div().text_size(px(13.)).font_weight(FontWeight::EXTRA_BOLD).child(t("packs.catalogFilters"))).child(div().text_size(px(10.)).text_color(p.muted).child(t("packs.filterHint")))))
-                .child(group("clear-exp", t("packs.expansions"), expansions.len(), expansion_chips, Box::new(|this, cx| this.change_illegal(|i| i.expansion_ids = Some(Vec::new()), cx)), true, cx))
-                .child(group("clear-rar", t("packs.rarities"), rarities.len(), rarity_chips, Box::new(|this, cx| this.change_illegal(|i| i.rarities = Some(Vec::new()), cx)), false, cx))
-                .child(group("clear-kind", t("packs.cardTypes"), kinds.len(), kind_chips, Box::new(|this, cx| this.change_illegal(|i| i.card_kinds = Some(Vec::new()), cx)), false, cx)))
-            .child(div().flex().items_center().gap(px(12.)).p(px(14.)).rounded(px(10.)).border_1()
-                .border_color(if error { p.danger_line } else { p.line }).bg(if error { p.danger_soft } else { p.surface_soft })
-                .child(icon(if self.pool_busy { "rotate-ccw" } else { "layers" }, 18., if error { p.danger } else { p.brand }))
-                .child(div().flex().flex_col().child(div().text_size(px(12.)).font_weight(FontWeight::BOLD).child(t("packs.globalPool"))).child(div().text_size(px(11.)).text_color(if error { p.danger } else { p.muted }).child(message))))
-            .child(self.options(rule, p, cx))
-            .child(self.arm_button(t("packs.armIllegal"), p, cx));
-        step(icon("flame", 18., p.danger).into_any_element(), t("packs.illegalTitle"), t("packs.illegalIntro"), body, p).into_any_element()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_preview(&self, rule: &PackRule, slots: &[RuleSlot], _pack: &Pack, title: String, detail: String, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let illegal = self.experience == Some(Experience::Illegal);
-        let kind = if self.content == Some(Content::Cards) { "cards" } else if self.path == Some(Path::Official) { "official" } else { match self.content { Some(Content::Table) => "table", Some(Content::Rarity) => "rarity", _ => "empty" } };
-        let body = if illegal {
-            let total = if rule.return_pack_count > 0 && rule.illegal.card_count > 0 { (rule.return_pack_count * rule.illegal.card_count).to_string() } else { "—".into() };
-            let pool = if self.pool_busy || self.pool.is_none() { "…".to_string() } else { self.pool.unwrap_or(0).to_string() };
-            let row = |label: String, value: String| div().flex().justify_between().py(px(8.)).border_b_1().border_color(p.line).text_size(px(12.)).child(div().text_color(p.muted).child(label)).child(div().font_weight(FontWeight::EXTRA_BOLD).child(value));
-            div().flex().flex_col().gap(px(12.))
-                .child(div().flex().items_center().gap(px(8.)).p(px(12.)).rounded(px(10.)).bg(p.danger_soft).text_color(p.danger).font_weight(FontWeight::BOLD).child(icon("flame", 18., p.danger)).child(t("packs.globalRecipe")))
-                .child(div().flex().flex_col()
-                    .child(row(t("packs.openingOne"), "1".into())).child(row(t("packs.openingTen"), rule.return_pack_count.to_string()))
-                    .child(row(t("packs.cardsEach"), rule.illegal.card_count.to_string())).child(row(t("packs.cardsTen"), total)).child(row(t("packs.pool"), pool)))
-                .child(div().text_size(px(11.)).text_color(p.muted).child(t("packs.illegalRecipeHint")))
-        } else {
-            let card = |index: usize, cx: &mut Context<Self>| {
-                let slot = slots.get(index);
-                let definition = slot.and_then(|s| self.known.get(&s.card_id)).cloned();
-                let placeholder = match kind { "official" => t("packs.probability"), "table" => table_label(&rule.table_kind), "rarity" => rule.rarity.clone(), _ => t("packs.card") };
-                let removable = slot.is_some() && kind == "cards";
-                div().id(("preview", index)).relative().w(px(84.)).h(px(116.)).rounded(px(8.)).border_1().overflow_hidden()
-                    .border_color(if slot.is_some() { p.brand } else { p.line }).bg(if slot.is_some() { p.panel } else { p.tint })
-                    .child(match (&definition, slot) {
-                        (Some(def), Some(_)) if !def.image_url.is_empty() => kit::remote_image(&def.image_url, &self.api.base, p),
-                        _ => div().size_full().flex().flex_col().items_center().justify_center().gap(px(6.)).p(px(6.)).child(icon("lock-keyhole", 16., p.muted))
-                            .child(div().text_size(px(9.)).font_weight(FontWeight::BOLD).text_center().text_color(p.muted).child(if slot.is_some() { definition.map(|d| d.name).unwrap_or_else(|| t("packs.forcedCard")) } else { placeholder })).into_any_element(),
-                    })
-                    .child(div().absolute().left(px(4.)).top(px(4.)).size(px(16.)).rounded_full().bg(p.panel).text_size(px(9.)).font_weight(FontWeight::EXTRA_BOLD).flex().items_center().justify_center().child((index + 1).to_string()))
-                    .when(removable, |d| d.cursor_pointer().child(div().absolute().right(px(4.)).bottom(px(4.)).size(px(20.)).rounded(px(4.)).bg(p.panel).flex().items_center().justify_center().child(icon("trash", 12., p.danger)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_card(index, cx))))
-            };
-            div().flex().flex_col().items_center().gap(px(8.)).py(px(8.))
-                .child(div().flex().gap(px(8.)).child(card(0, cx)).child(card(1, cx)).child(card(2, cx)))
-                .child(div().flex().gap(px(8.)).child(card(3, cx)).child(card(4, cx)))
-        };
-        div().when(kit::narrow(cx), |d| d.w_full()).when(!kit::narrow(cx), |d| d.w(px(if kit::width(cx) <= 1180. { 300. } else { 340. })).flex_none()).flex().flex_col().gap(px(16.)).p(px(20.)).rounded(px(14.)).border_1().border_color(p.line).bg(p.panel)
-            .child(div().flex().items_start().justify_between()
-                .child(div().flex().flex_col().child(div().text_size(px(9.)).font_weight(FontWeight::EXTRA_BOLD).text_color(p.brand).child(t("packs.preview").to_uppercase())).child(div().text_size(px(16.)).font_weight(FontWeight::EXTRA_BOLD).child(title)))
-                .child(icon(if illegal { "flame" } else { "shield-check" }, 20., if illegal { p.danger } else { p.brand })))
-            .child(body)
-            .child(div().flex().flex_col().gap(px(4.)).p(px(12.)).rounded(px(10.)).bg(p.surface_soft)
-                .child(div().text_size(px(12.)).font_weight(FontWeight::EXTRA_BOLD).child(detail))
-                .child(div().text_size(px(11.)).text_color(p.muted).child(t(if illegal { "packs.illegalActive" } else if self.content == Some(Content::Cards) { "packs.otherPacksOfficial" } else { "packs.ruleShared" }))))
-            .child(div().text_size(px(11.)).text_color(p.muted).child(t(if self.screen == Screen::Review { "packs.validationFinal" } else { "packs.continueLeft" })))
+    #[test]
+    fn cards_fill_the_space() {
+        assert_eq!(arrange(5, 330., 400., 9.).0, 3);
+        // Eleven cards need more columns to stay within the height.
+        let (columns, width) = arrange(11, 330., 340., 9.);
+        assert!(columns >= 4 && width * columns as f32 <= 330. && width * CARD.1 / CARD.0 * 11usize.div_ceil(columns) as f32 <= 340.);
     }
 }

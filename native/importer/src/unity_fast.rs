@@ -221,7 +221,7 @@ fn objects(data: &[u8]) -> Result<Vec<Object<'_>>> {
         let len = r.u32()? as usize;
         let id = r.u32()? as usize;
         let (class, schema) = *types.get(id).context("invalid type id")?;
-        if class == 28 || class == 49 {
+        if class == 28 || class == 49 || class == 128 {
             output.push(Object {
                 class,
                 schema,
@@ -301,6 +301,25 @@ impl Bundle {
         }
         bail!("Texture2D {expected} not found")
     }
+    /// The file of a Font asset. Only its name and its embedded file are read:
+    /// the file is the length-prefixed block starting with a font signature.
+    pub fn font(&self, expected: &str) -> Result<Vec<u8>> {
+        for node in self.nodes.iter().filter(|n| n.flags & 4 != 0) {
+            for object in objects(&self.data[node.offset..node.offset + node.size])? {
+                if object.class != 128 {
+                    continue;
+                }
+                let mut r = Reader::new(object.data, false);
+                if r.string()? != expected {
+                    continue;
+                }
+                return font_file(&object.data[r.pos..])
+                    .map(<[u8]>::to_vec)
+                    .with_context(|| format!("font {expected} has no embedded file"));
+            }
+        }
+        bail!("font {expected} not found")
+    }
     pub fn text_assets(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let mut out = Vec::new();
         for node in self.nodes.iter().filter(|n| n.flags & 4 != 0) {
@@ -316,6 +335,16 @@ impl Bundle {
         }
         Ok(out)
     }
+}
+
+fn font_file(data: &[u8]) -> Option<&[u8]> {
+    (4..data.len().saturating_sub(4)).step_by(4).find_map(|at| {
+        if !matches!(&data[at..at + 4], b"OTTO" | b"\0\x01\0\0") {
+            return None;
+        }
+        let size = u32::from_le_bytes(data[at - 4..at].try_into().ok()?) as usize;
+        data.get(at..at.checked_add(size)?).filter(|file| file.len() > 1024)
+    })
 }
 
 pub(crate) fn decode_texture(data: &[u8], w: usize, h: usize, format: u32) -> Result<RgbaImage> {
@@ -372,4 +401,24 @@ pub(crate) fn decode_texture(data: &[u8], w: usize, h: usize, format: u32) -> Re
         }
     }
     Ok(RgbaImage::from_raw(w as u32, h as u32, out).context("invalid decoded image")?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::font_file;
+
+    #[test]
+    fn font_file_is_the_length_prefixed_block() {
+        let mut data = vec![0u8; 16];
+        // A lone version number is not a font.
+        data.extend([0, 1, 0, 0]);
+        data.extend(2048u32.to_le_bytes());
+        data.extend(b"OTTO");
+        data.resize(data.len() + 2044, 7);
+        data.extend([9; 8]);
+        let file = font_file(&data).unwrap();
+        assert_eq!((file.len(), &file[..4], file[2047]), (2048, &b"OTTO"[..], 7));
+        assert!(font_file(&data[..1000]).is_none());
+        assert!(font_file(&[]).is_none());
+    }
 }

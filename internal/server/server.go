@@ -28,6 +28,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/restapi"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/traffic"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"golang.org/x/net/http2"
 )
 
@@ -72,6 +73,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 		l := mods.DeviceLimits(config.ADBSerial)
 		return packlab.Limits{PackCounts: l.PackCounts, MaxCards: l.MaxCards}
 	})
+	wonder := wonderpick.New(state, catalogInfo, players, packs)
 	trafficRecorder, err := traffic.Open(config.TrafficLogPath)
 	if err != nil {
 		return err
@@ -81,7 +83,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	if imageErr != nil {
 		logger.Warn("datamined images unavailable; administration will use text fallbacks", "error", imageErr)
 	}
-	grpcServer, err := playerapi.NewGRPCServer(players, packs, catalogInfo, logger, config.StrictMetadata, config.Client, playerapi.WithTraffic(trafficRecorder))
+	grpcServer, err := playerapi.NewGRPCServer(players, packs, wonder, catalogInfo, logger, config.StrictMetadata, config.Client, playerapi.WithTraffic(trafficRecorder))
 	if err != nil {
 		return err
 	}
@@ -89,7 +91,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	if err := requireLoopback(config.AdminAddress); err != nil {
 		return err
 	}
-	adminHandler, err := admin.New(players, android.New(config.ADBSerial, config.AndroidPackage, config.AndroidActivity), logger, admin.WithCatalogVersion(config.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packs), admin.WithImages(images), admin.WithTraffic(trafficRecorder))
+	adminHandler, err := admin.New(players, android.New(config.ADBSerial, config.AndroidPackage, config.AndroidActivity), logger, admin.WithCatalogVersion(config.Client.AppVersion), admin.WithCatalogs(catalogs), admin.WithPackLab(packs), admin.WithWonderPicks(wonder), admin.WithImages(images), admin.WithTraffic(trafficRecorder))
 	if err != nil {
 		return err
 	}

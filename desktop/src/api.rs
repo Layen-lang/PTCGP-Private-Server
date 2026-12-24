@@ -20,6 +20,72 @@ fn pack_slots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Vec<R
     Ok(raw.map(|packs| packs.into_iter().map(Option::unwrap_or_default).collect()))
 }
 
+/// A player's Wonder Pick list (`GET /api/players/{id}/wonder-picks`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WonderList {
+    pub settings: WonderSettings,
+    /// The settings that follow the game.
+    pub game: WonderSettings,
+    pub power: i64,
+    pub power_limit: i64,
+    /// When the next point of stamina comes back; empty when it is full.
+    pub next_power_at: String,
+    /// The item that restores an expired pick.
+    pub restore_image: String,
+    #[serde(deserialize_with = "null_default")]
+    pub picks: Vec<WonderPick>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WonderSettings {
+    pub simulated_players: bool,
+    pub rare_per_mil: i64,
+    pub bonus_per_mil: i64,
+    pub free_picks: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WonderPick {
+    pub id: String,
+    /// `player`, `rare` or `bonus`.
+    pub kind: String,
+    /// `account`, `simulated` or `custom`.
+    pub source: String,
+    pub owner: String,
+    pub owner_icon: String,
+    /// Identifies that icon, to compose a pick with it.
+    pub owner_icon_id: String,
+    pub friend: bool,
+    pub pack: String,
+    /// Logo of the pack's expansion.
+    pub logo: String,
+    pub cost: i64,
+    /// Element that will be won, or that was won; -1 for none.
+    pub forced: i64,
+    pub picked: i64,
+    pub expired: bool,
+    pub created_at: String,
+    pub ends_at: String,
+    #[serde(deserialize_with = "null_default")]
+    pub elements: Vec<WonderElement>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WonderElement {
+    pub name: String,
+    pub amount: i64,
+    pub item: bool,
+    /// Copies the account already has.
+    pub owned: i64,
+    /// A promotional card.
+    pub event: bool,
+    pub image_url: String,
+}
+
 /// Local PvP state (`GET /api/control/pvp`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -71,6 +137,9 @@ pub struct PvpBattle {
     pub mode: String,
     #[serde(deserialize_with = "null_default")]
     pub players: Vec<String>,
+    /// Accounts of these players; a bot has none.
+    #[serde(deserialize_with = "null_default")]
+    pub player_ids: Vec<String>,
     pub bot: bool,
     pub engine: String,
     pub running: bool,
@@ -371,6 +440,8 @@ pub struct CatalogResult {
     pub image_url: String,
     /// Game asset name (card browser), such as cPK_10_000010_00_FUSHIGIDANE_C.
     pub asset: String,
+    /// Place in its expansion, such as "A1 115" (card browser).
+    pub number: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -379,6 +450,10 @@ pub struct NamedId {
     #[serde(rename = "ID")]
     pub id: String,
     pub name: String,
+    /// Full name and logo of an expansion (card browser).
+    pub long_name: String,
+    #[serde(rename = "LogoURL")]
+    pub logo_url: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -399,11 +474,15 @@ pub struct Pack {
     #[serde(rename = "ID")]
     pub id: String,
     pub name: String,
-    pub description: String,
     #[serde(rename = "ExpansionID")]
     pub expansion_id: String,
     #[serde(rename = "ImageURL")]
     pub image_url: String,
+    /// Logo of its expansion.
+    #[serde(rename = "LogoURL")]
+    pub logo_url: String,
+    /// Sold in the shop, unlike packs given by events.
+    pub on_sale: bool,
     pub table_kinds: Option<Vec<String>>,
     pub rarities: Option<Vec<String>>,
 }
@@ -460,6 +539,16 @@ pub struct PackFilters {
     pub card_kinds: Option<Vec<String>>,
 }
 
+/// A pack drawn as an unsaved rule would, and how many cards a nonstandard
+/// rule can give.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct PackSample {
+    #[serde(deserialize_with = "null_default")]
+    pub cards: Vec<CatalogResult>,
+    pub pool: i64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct PackStudio {
@@ -485,12 +574,8 @@ impl Default for PackLimits {
 }
 
 impl PackLimits {
-    pub fn allows(&self, count: i64) -> bool { self.pack_counts.contains(&count) }
     /// The largest count the game can show that does not exceed `count`.
     pub fn nearest(&self, count: i64) -> i64 { self.pack_counts.iter().copied().filter(|c| *c <= count).max().unwrap_or(1) }
-    /// Counts the official game has that are unavailable (shadowed by a
-    /// larger modified count).
-    pub fn unavailable(&self) -> Vec<i64> { (2..=10).filter(|c| !self.allows(*c)).collect() }
 }
 
 /// One modification in the game modification settings.
@@ -707,6 +792,23 @@ impl Api {
     }
     pub fn player_pvp(&self, id: &str) -> Result<PlayerPvp> { self.admin("GET", &format!("/api/players/{id}/pvp"), None) }
     pub fn update_player_pvp(&self, id: &str, input: Value) -> Result<PlayerPvp> { self.admin("PUT", &format!("/api/players/{id}/pvp"), Some(input)) }
+    pub fn wonder_picks(&self, id: &str) -> Result<WonderList> { self.admin("GET", &format!("/api/players/{id}/wonder-picks"), None) }
+    /// The pick these cards give, as the list would show it. Saves nothing.
+    pub fn preview_wonder_pick(&self, id: &str, cards: &[String], (owner, icon): (&str, &str)) -> Result<WonderPick> {
+        self.admin("POST", &format!("/api/players/{id}/wonder-picks/preview"), Some(serde_json::json!({ "cards": cards, "forced": -1, "owner": owner, "ownerIconId": icon })))
+    }
+    pub fn compose_wonder_pick(&self, id: &str, cards: &[String], forced: i64, (owner, icon): (&str, &str)) -> Result<WonderList> {
+        self.admin("POST", &format!("/api/players/{id}/wonder-picks"), Some(serde_json::json!({ "cards": cards, "forced": forced, "minutes": 240, "owner": owner, "ownerIconId": icon })))
+    }
+    /// `renew` replaces the unused simulated picks, `refill` restores stamina.
+    pub fn wonder_action(&self, id: &str, action: &str) -> Result<WonderList> { self.admin("POST", &format!("/api/players/{id}/wonder-picks/{action}"), None) }
+    pub fn force_wonder_pick(&self, id: &str, pick: &str, forced: i64) -> Result<WonderList> {
+        self.admin("PUT", &format!("/api/players/{id}/wonder-picks/{pick}"), Some(serde_json::json!({ "forced": forced })))
+    }
+    pub fn remove_wonder_pick(&self, id: &str, pick: &str) -> Result<WonderList> { self.admin("DELETE", &format!("/api/players/{id}/wonder-picks/{pick}"), None) }
+    /// Examples of the nicknames simulated players get.
+    pub fn wonder_nicknames(&self) -> Result<Vec<String>> { self.admin("GET", "/api/wonder-picks/nicknames", None) }
+    pub fn save_wonder_settings(&self, settings: &WonderSettings) -> Result<WonderSettings> { self.admin("PUT", "/api/wonder-picks/settings", Some(serde_json::to_value(settings)?)) }
     pub fn game_mods(&self) -> Result<GameModStatus> { self.json("GET", "/api/control/game-mods", None, Csrf::None) }
     pub fn save_game_mods(&self, settings: &GameModSettings) -> Result<GameModStatus> {
         self.json("PUT", "/api/control/game-mods", Some(serde_json::to_value(settings)?), Csrf::Control)
@@ -768,9 +870,14 @@ impl Api {
         let rarity = if rarity > 0 { rarity.to_string() } else { String::new() };
         self.admin("GET", &format!("/api/catalog/card-browser?q={}&expansion={}&rarity={rarity}&page={page}", encode(query), encode(expansion)), None)
     }
+    /// The same page in the order of the cards' numbers.
+    pub fn numbered_card_page(&self, query: &str, expansion: &str, rarity: i64, page: i64) -> Result<CardPage> {
+        let rarity = if rarity > 0 { rarity.to_string() } else { String::new() };
+        self.admin("GET", &format!("/api/catalog/card-browser?sort=number&q={}&expansion={}&rarity={rarity}&page={page}", encode(query), encode(expansion)), None)
+    }
     pub fn catalog(&self, path: &str) -> Result<Vec<VisualCatalogItem>> { self.admin("GET", path, None) }
     pub fn pack_studio(&self) -> Result<PackStudio> { self.admin("GET", "/api/packs", None) }
-    pub fn illegal_pool(&self, rule: &IllegalPackRule) -> Result<Value> { self.admin("POST", "/api/packs/pool", Some(serde_json::to_value(rule)?)) }
+    pub fn sample_pack(&self, rule: &PackRule, pack: &str) -> Result<PackSample> { self.admin("POST", "/api/packs/sample", Some(serde_json::json!({ "Rule": rule, "PackID": pack }))) }
     pub fn save_pack_rule(&self, rule: &PackRule) -> Result<PackRule> { self.admin("PUT", "/api/packs/rule", Some(serde_json::to_value(rule)?)) }
     /// Follows `/api/traffic/stream` (server-sent events, as the web panel
     /// does) and calls `on_event` for each exchange until `stop` is set or the

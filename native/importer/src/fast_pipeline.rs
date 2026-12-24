@@ -106,15 +106,18 @@ pub fn stream(
     let results=pool.install(||input.into_iter().par_bridge().map(|job|->Result<(usize,u64,[f64;5])>{
         let (index,data)=job?;let item=plan.outputs.get(index).context("bad streaming image index")?;
         ensure!(data.len()==item.blobs.len(),"incomplete streaming image");
-        let mut timings=[0.;5];let mut textures=Vec::new();
+        let mut timings=[0.;5];let mut textures=Vec::new();let mut file=None;
         for ((hash,name),encrypted) in item.blobs.iter().zip(item.source.split(" + ")).zip(data){
             let row=&plan.blobs[hash];let t=Instant::now();
             ensure!(encrypted.len()==row.bytes,"streaming blob length mismatch");
             let plain=if row.key==0{encrypted}else{crypto::decrypt_cached(key,u64::from_str_radix(&row.content,16)?,&encrypted)};timings[0]+=t.elapsed().as_secs_f64();
             let t=Instant::now();let bundle=unity_fast::unpack(&plain)?;timings[1]+=t.elapsed().as_secs_f64();
             let t=Instant::now();let expected=Path::new(name).file_stem().context("missing texture name")?.to_str().context("name UTF8")?;
-            textures.push(bundle.texture(expected)?.0);timings[2]+=t.elapsed().as_secs_f64();
+            if item.category=="fonts"{file=Some(bundle.font(expected)?)}else{textures.push(bundle.texture(expected)?.0)}timings[2]+=t.elapsed().as_secs_f64();
         }
+        let save=|data:&[u8]|->Result<()>{let target=output.join("images").join(&item.output);let temporary=target.with_extension("partial");fs::write(&temporary,data)?;fs::rename(&temporary,&target)?;println!("{}",serde_json::json!({"phase":"file","path":item.output}));Ok(())};
+        // A font is stored as it is, without the image steps.
+        if let Some(file)=file{let t=Instant::now();save(&file)?;timings[4]+=t.elapsed().as_secs_f64();count.fetch_add(1,Ordering::Relaxed);return Ok((index,file.len() as u64,timings));}
         let t=Instant::now();
         let result=if item.category=="cards"{
             ensure!(textures.len()==2,"card needs two textures");let top=textures.pop().unwrap();let mut base=textures.pop().unwrap();ensure!(base.dimensions()==(367,512)&&top.dimensions()==base.dimensions(),"card dimensions differ");
@@ -127,7 +130,7 @@ pub fn stream(
         let t=Instant::now();let mut png=Vec::with_capacity(result.len()/2);
         let filter=match png_filter{"sub"=>FilterType::Sub,"up"=>FilterType::Up,"none"=>FilterType::NoFilter,_=>FilterType::Adaptive};
         PngEncoder::new_with_quality(&mut png,CompressionType::Fast,filter).write_image(result.as_raw(),result.width(),result.height(),image::ExtendedColorType::Rgba8)?;
-        let target=output.join("images").join(&item.output);let temporary=target.with_extension("png.partial");fs::write(&temporary,&png)?;fs::rename(&temporary,&target)?;println!("{}",serde_json::json!({"phase":"file","path":item.output}));timings[4]+=t.elapsed().as_secs_f64();
+        save(&png)?;timings[4]+=t.elapsed().as_secs_f64();
         let _=first.compare_exchange(0,start.elapsed().as_micros() as u64,Ordering::Relaxed,Ordering::Relaxed);
         let n=count.fetch_add(1,Ordering::Relaxed)+1;if n%500==0{println!("{}",serde_json::json!({"phase":"images","completed":n,"total":plan.outputs.len()}));}
         Ok((index,png.len() as u64,timings))

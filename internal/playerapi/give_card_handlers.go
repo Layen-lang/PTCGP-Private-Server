@@ -11,6 +11,7 @@ import (
 	givecardpb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/give_card"
 	languagepb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/language"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -208,6 +209,7 @@ func protoGiftCard(history store.GiveCardHistory) *cardpb.CardInstance {
 type thankRewardServer struct {
 	api.UnimplementedThankRewardServer
 	players *player.Manager
+	wonder  *wonderpick.Engine
 }
 
 func (s thankRewardServer) SendV1(ctx context.Context, request *api.ThankRewardSendV1_Types_Request) (*api.ThankRewardSendV1_Types_Response, error) {
@@ -215,7 +217,14 @@ func (s thankRewardServer) SendV1(ctx context.Context, request *api.ThankRewardS
 	if err != nil {
 		return nil, err
 	}
-	if err := s.players.SendThankReward(ctx, current.ID, request.GetTargetPlayerId(), int32(request.GetRouteType())); err != nil {
+	err = s.players.SendThankReward(ctx, current.ID, request.GetTargetPlayerId(), int32(request.GetRouteType()))
+	if errors.Is(err, store.ErrNotFound) {
+		// A simulated player has no present box, but the thanks still counts.
+		if _, ok := simulatedProfile(ctx, s.wonder, current.ID, request.GetTargetPlayerId()); ok {
+			err = nil
+		}
+	}
+	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if err := s.players.AddAction(ctx, current.ID, player.ActionThankSent, request.GetTargetPlayerId(), 1, true); err != nil {

@@ -15,6 +15,7 @@ import (
 	datepb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/date"
 	solopb "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/solo_battle"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -69,6 +70,7 @@ func (startupWebviewServer) GetTermsOfServiceUrlV1(context.Context, *api.Webview
 type startupFeedServer struct {
 	api.UnimplementedFeedServer
 	players *player.Manager
+	wonder  *wonderpick.Engine
 }
 
 func (s startupFeedServer) ShareV1(ctx context.Context, request *api.FeedShareV1_Types_Request) (*api.FeedShareV1_Types_Response, error) {
@@ -100,6 +102,7 @@ func tutorialStepAtLeast(progress []store.TutorialStep, tutorialID string, step 
 type startupTradeServer struct {
 	api.UnimplementedTradeServer
 	players *player.Manager
+	wonder  *wonderpick.Engine
 }
 
 type startupCardServer struct {
@@ -270,12 +273,12 @@ type startupTrophyServer struct {
 	players *player.Manager
 }
 
-func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Manager) {
+func registerStartupReadServers(server grpc.ServiceRegistrar, players *player.Manager, wonder *wonderpick.Engine) {
 	api.RegisterFaveServer(server, startupFaveServer{})
 	api.RegisterComebackPlayerServer(server, startupComebackPlayerServer{players: players})
 	api.RegisterWebviewServer(server, startupWebviewServer{})
-	api.RegisterFeedServer(server, startupFeedServer{players: players})
-	api.RegisterTradeServer(server, startupTradeServer{players: players})
+	api.RegisterFeedServer(server, startupFeedServer{players: players, wonder: wonder})
+	api.RegisterTradeServer(server, startupTradeServer{players: players, wonder: wonder})
 	api.RegisterCardServer(server, startupCardServer{players: players})
 	api.RegisterSoloBattleServer(server, startupSoloBattleServer{players: players})
 	api.RegisterActionServer(server, startupActionServer{players: players})

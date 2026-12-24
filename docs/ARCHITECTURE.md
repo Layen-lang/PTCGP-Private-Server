@@ -60,6 +60,7 @@ shared; game credentials and sessions are scoped to an emulator.
 | `internal/store` | SQLite persistence and migrations |
 | `internal/catalog` | Master-data loading, indexes, and validation |
 | `internal/packlab` | Official and custom pack-opening rules |
+| `internal/wonderpick` | Wonder Pick lists: simulated players, rare and bonus picks, renewal, and results |
 | `internal/protocol` | Approved client metadata policy |
 | `internal/proto` | Interoperability protocol declarations and generated Go code |
 

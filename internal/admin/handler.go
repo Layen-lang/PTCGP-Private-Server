@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/player"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/traffic"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 )
 
 const maxBodyBytes = 1 << 20
@@ -35,6 +38,7 @@ type Handler struct {
 	players                 *player.Manager
 	packs                   *packlab.Engine
 	images                  *assets.Resolver
+	wonder                  *wonderpick.Engine
 	launcher                player.GameLauncher
 	logger                  *slog.Logger
 	traffic                 *traffic.Recorder
@@ -140,9 +144,9 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 		h.peripheralCatalog(w, r)
 	case r.Method == http.MethodGet && path == "packs":
 		h.packStudio(w, r)
-	case r.Method == http.MethodPost && path == "packs/pool":
+	case r.Method == http.MethodPost && path == "packs/sample":
 		if h.validateMutation(w, r) {
-			h.packPool(w, r)
+			h.packSample(w, r)
 		}
 	case r.Method == http.MethodGet && path == "traffic":
 		h.trafficEvents(w, r)
@@ -151,6 +155,16 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut && path == "packs/rule":
 		if h.validateMutation(w, r) {
 			h.savePackRule(w, r)
+		}
+	case r.Method == http.MethodGet && path == "wonder-picks/nicknames":
+		h.writeJSON(w, http.StatusOK, wonderpick.Nicknames(wonderNicknames))
+	case r.Method == http.MethodPut && path == "wonder-picks/settings":
+		if h.validateMutation(w, r) {
+			h.saveWonderSettings(w, r)
+		}
+	case len(parts) >= 3 && len(parts) <= 4 && parts[0] == "players" && parts[2] == "wonder-picks":
+		if r.Method == http.MethodGet || h.validateMutation(w, r) {
+			h.wonderPicks(w, r, parts[1], parts[3:])
 		}
 	case len(parts) == 1 && parts[0] == "players" && r.Method == http.MethodPost:
 		if h.validateMutation(w, r) {
@@ -691,6 +705,9 @@ type catalogResult struct {
 	Rarity                         int
 	// Asset is the game asset name of a card (card browser only).
 	Asset string `json:",omitempty"`
+	// Number is the card's place in its expansion, such as "A1 115" (card
+	// browser only).
+	Number string `json:",omitempty"`
 }
 
 type catalogPage struct {
@@ -725,6 +742,25 @@ func (h *Handler) cardBrowser(w http.ResponseWriter, r *http.Request) {
 		}
 		matches = append(matches, value)
 	}
+	// The number of a card in the expansion shown, or in its first one.
+	place := func(card catalog.Card) (string, int) {
+		index := max(slices.Index(card.ExpansionIDs, expansionID), 0)
+		if index >= len(card.ExpansionIDs) || index >= len(card.Numbers) {
+			return "", 0
+		}
+		return card.ExpansionIDs[index], card.Numbers[index]
+	}
+	expansions := catalogView.Expansions
+	if r.URL.Query().Get("sort") == "number" {
+		// Identifiers follow the order of release.
+		slices.SortFunc(matches, func(a, b catalog.Card) int {
+			firstID, first := place(a)
+			secondID, second := place(b)
+			return cmp.Or(cmp.Compare(firstID, secondID), cmp.Compare(first, second), cmp.Compare(a.ID, b.ID))
+		})
+		expansions = slices.Clone(expansions)
+		slices.SortFunc(expansions, func(a, b catalog.Expansion) int { return cmp.Compare(a.ID, b.ID) })
+	}
 	start := (page - 1) * pageSize
 	if start > len(matches) {
 		start = len(matches)
@@ -732,7 +768,12 @@ func (h *Handler) cardBrowser(w http.ResponseWriter, r *http.Request) {
 	end := min(start+pageSize, len(matches))
 	result := catalogPage{Page: page, PageSize: pageSize, Total: len(matches), TotalPages: max(1, (len(matches)+pageSize-1)/pageSize)}
 	for _, value := range matches[start:end] {
-		result.Items = append(result.Items, catalogResult{ID: value.ID, Name: value.Name, Kind: string(value.Kind), Meta: strings.Join(value.ExpansionIDs, " · "), Rarity: value.Rarity, ImageURL: h.imageURL(value.ID, 160), Asset: h.images.Asset(value.ID)})
+		// Secret cards have a negative number, which players never see.
+		number, position := place(value)
+		if position > 0 {
+			number = fmt.Sprintf("%s %03d", number, position)
+		}
+		result.Items = append(result.Items, catalogResult{ID: value.ID, Name: value.Name, Kind: string(value.Kind), Number: number, Meta: strings.Join(value.ExpansionIDs, " · "), Rarity: value.Rarity, ImageURL: h.imageURL(value.ID, 160), Asset: h.images.Asset(value.ID)})
 	}
 	raritySet := map[int]bool{}
 	for _, value := range catalogView.Cards {
@@ -746,8 +787,8 @@ func (h *Handler) cardBrowser(w http.ResponseWriter, r *http.Request) {
 			result.Rarities[j], result.Rarities[j-1] = result.Rarities[j-1], result.Rarities[j]
 		}
 	}
-	for _, value := range catalogView.Expansions {
-		result.Expansions = append(result.Expansions, map[string]string{"ID": value.ID, "Name": value.Name})
+	for _, value := range expansions {
+		result.Expansions = append(result.Expansions, map[string]string{"ID": value.ID, "Name": value.Name, "LongName": value.LongName, "LogoURL": h.logoURL(value.LogoAssetID, r.Header.Get("X-PTCGP-Locale"), 132)})
 	}
 	h.writeJSON(w, http.StatusOK, result)
 }
@@ -865,13 +906,14 @@ func (h *Handler) searchItems(w http.ResponseWriter, r *http.Request) {
 }
 
 type packResponse struct {
-	ID, Name, Description, ExpansionID, ImageURL string
-	TableKinds                                   []string
-	Rarities                                     []string
+	ID, Name, ExpansionID, ImageURL, LogoURL string
+	// OnSale packs come first, the latest release before the others.
+	OnSale               bool
+	TableKinds, Rarities []string
 }
 
 type packFilterExpansion struct {
-	ID, Name string
+	ID, Name, LogoURL string
 }
 
 type packFilterOptions struct {
@@ -891,6 +933,11 @@ func (h *Handler) packStudio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalogView := h.displayCatalog(r)
+	locale := r.Header.Get("X-PTCGP-Locale")
+	expansions := map[string]catalog.Expansion{}
+	for _, expansion := range catalogView.Expansions {
+		expansions[expansion.ID] = expansion
+	}
 	var packs []packResponse
 	for _, value := range catalogView.Packs {
 		kinds, rarities := map[string]bool{}, map[string]bool{}
@@ -902,8 +949,23 @@ func (h *Handler) packStudio(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		packs = append(packs, packResponse{ID: value.ID, Name: value.Name, Description: value.Description, ExpansionID: value.ExpansionID, ImageURL: h.imageURL(value.AssetID, 220), TableKinds: sortedKeys(kinds), Rarities: sortedKeys(rarities)})
+		entry := packResponse{ID: value.ID, Name: value.Name, ExpansionID: value.ExpansionID, LogoURL: h.logoURL(expansions[value.ExpansionID].LogoAssetID, locale, 320), OnSale: h.packs.OnSale(value.ID), TableKinds: sortedKeys(kinds), Rarities: sortedKeys(rarities)}
+		// Some packs only have the texture of their upper edge.
+		if !strings.HasPrefix(h.images.Asset(value.AssetID), "PackHeader_") {
+			entry.ImageURL = h.imageURL(value.AssetID, 256)
+		}
+		packs = append(packs, entry)
 	}
+	slices.SortStableFunc(packs, func(a, b packResponse) int {
+		if a.OnSale != b.OnSale {
+			if a.OnSale {
+				return -1
+			}
+			return 1
+		}
+		// Identifiers follow the order of release.
+		return cmp.Or(cmp.Compare(b.ExpansionID, a.ExpansionID), cmp.Compare(a.ID, b.ID))
+	})
 	expansionIDs, cardKinds := map[string]bool{}, map[string]bool{}
 	for _, card := range catalogView.Cards {
 		for _, expansionID := range card.ExpansionIDs {
@@ -914,22 +976,42 @@ func (h *Handler) packStudio(w http.ResponseWriter, r *http.Request) {
 	filters := packFilterOptions{Rarities: h.packs.IllegalRarities(), CardKinds: sortedKeys(cardKinds)}
 	for _, expansion := range catalogView.Expansions {
 		if expansionIDs[expansion.ID] {
-			filters.Expansions = append(filters.Expansions, packFilterExpansion{ID: expansion.ID, Name: expansion.Name})
+			filters.Expansions = append(filters.Expansions, packFilterExpansion{ID: expansion.ID, Name: cmp.Or(expansion.LongName, expansion.Name), LogoURL: h.logoURL(expansion.LogoAssetID, locale, 132)})
 		}
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"rule": rule, "packs": packs, "filters": filters, "limits": h.packs.Limits()})
 }
 
-func (h *Handler) packPool(w http.ResponseWriter, r *http.Request) {
+// packSample draws a pack as an unsaved rule would.
+func (h *Handler) packSample(w http.ResponseWriter, r *http.Request) {
 	if h.packs == nil {
 		h.writeError(w, http.StatusServiceUnavailable, "Studio boosters indisponible.")
 		return
 	}
-	var rule store.IllegalPackRule
-	if !h.decodeJSON(w, r, &rule) {
+	var input struct {
+		Rule   store.PackRule
+		PackID string
+	}
+	if !h.decodeJSON(w, r, &input) {
 		return
 	}
-	h.writeJSON(w, http.StatusOK, map[string]int{"Count": h.packs.IllegalPoolSize(rule)})
+	drawn, pool, err := h.packs.Sample(input.Rule, input.PackID)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cards := map[string]catalog.Card{}
+	for _, card := range h.displayCatalog(r).Cards {
+		cards[card.ID] = card
+	}
+	result := struct {
+		Cards []catalogResult
+		Pool  int
+	}{Cards: []catalogResult{}, Pool: pool}
+	for _, id := range drawn {
+		result.Cards = append(result.Cards, catalogResult{ID: id, Name: cards[id].Name, Rarity: cards[id].Rarity, ImageURL: h.imageURL(id, 160)})
+	}
+	h.writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) savePackRule(w http.ResponseWriter, r *http.Request) {

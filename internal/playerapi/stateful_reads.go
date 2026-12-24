@@ -2,6 +2,7 @@ package playerapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -21,6 +22,7 @@ import (
 	settings "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/player_settings"
 	playerstorage "github.com/Layen-lang/PTCGP-Private-Server/internal/proto/takasho/schema/lettuce_server/resource/player_storage"
 	"github.com/Layen-lang/PTCGP-Private-Server/internal/store"
+	"github.com/Layen-lang/PTCGP-Private-Server/internal/wonderpick"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -241,6 +243,7 @@ func (s startupMissionServer) CompleteGroupRewardStepV1(ctx context.Context, req
 type startupPlayerProfileServer struct {
 	api.UnimplementedPlayerProfileServer
 	players *player.Manager
+	wonder  *wonderpick.Engine
 }
 
 func (s startupPlayerProfileServer) MyProfileV1(ctx context.Context, _ *api.MyProfileV1_Types_Request) (*api.MyProfileV1_Types_Response, error) {
@@ -285,6 +288,11 @@ func (s startupPlayerProfileServer) OtherPlayerProfileV1(ctx context.Context, re
 		return nil, err
 	}
 	p, err := s.players.Profile(ctx, request.GetPlayerId())
+	if errors.Is(err, store.ErrNotFound) {
+		if simulated, ok := simulatedProfile(ctx, s.wonder, resolved.ID, request.GetPlayerId()); ok {
+			return &api.OtherPlayerProfileV1_Types_Response{Profile: protoProfile(simulated, false)}, nil
+		}
+	}
 	if err != nil {
 		return nil, status.Error(codes.NotFound, "local profile not found")
 	}
@@ -302,7 +310,7 @@ func protoProfile(p player.Profile, includePrivate bool) *profilepb.Profile {
 	return &profilepb.Profile{ProfileSpine: &profilepb.ProfileSpine{PlayerId: p.Player.ID, Nickname: p.Player.DisplayName, IconId: p.Settings.IconID, PlayerLevel: uint64(p.Player.Level), LastLoggedInAt: timestamppb.Now(), Collection: &collection.MyBestCollection{}, FriendId: store.FriendID(p.Player.ID), AvailableType: profilepb.AvailableType_AVAILABLE_TYPE_AVAILABLE, EmblemIds: append([]string(nil), p.EmblemIDs...)}, MessageId: p.Settings.MessageID, NumberOfCards: numberOfCards, BattleRecordSummary: &profilepb.BattleRecordSummary{}}
 }
 
-func registerStatefulReadServers(server grpc.ServiceRegistrar, players *player.Manager, packs *packlab.Engine, master *catalog.Catalog) {
+func registerStatefulReadServers(server grpc.ServiceRegistrar, players *player.Manager, packs *packlab.Engine, wonder *wonderpick.Engine, master *catalog.Catalog) {
 	api.RegisterPlayerSettingsServer(server, startupPlayerSettingsServer{players: players})
 	api.RegisterPlayerResourcesServer(server, startupPlayerResourcesServer{players: players})
 	api.RegisterPackServer(server, packServer{master: master, packs: packs})
@@ -310,7 +318,7 @@ func registerStatefulReadServers(server grpc.ServiceRegistrar, players *player.M
 	api.RegisterPackShopServer(server, packShopServer{master: master, players: players, packs: packs})
 	api.RegisterPlayerStorageServer(server, startupPlayerStorageServer{players: players})
 	api.RegisterMissionServer(server, startupMissionServer{players: players})
-	api.RegisterPlayerProfileServer(server, startupPlayerProfileServer{players: players})
+	api.RegisterPlayerProfileServer(server, startupPlayerProfileServer{players: players, wonder: wonder})
 	api.RegisterFriendServer(server, friendServer{players: players})
 	api.RegisterDeckServer(server, deckServer{players: players})
 	api.RegisterPresentBoxServer(server, startupPresentBoxServer{players: players, packs: packs, master: master})
