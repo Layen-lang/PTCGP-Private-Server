@@ -167,6 +167,7 @@ type Profile struct {
 	Player             store.Player
 	Settings           store.Settings
 	Cards              []OwnedCard
+	CardTotal          int64 // copies owned, whatever Cards holds
 	Currencies         []OwnedCurrency
 	Items              []OwnedItem
 	ProfileDecorations []OwnedCosmetic
@@ -286,13 +287,32 @@ func (m *Manager) ProfileSummary(ctx context.Context, playerID string) (ProfileS
 	result.RequiredExperience = value.Player.Experience
 	return result, nil
 }
+
+// Profile loads a player with the whole card collection. Use Account unless
+// the request really describes every card.
 func (m *Manager) Profile(ctx context.Context, playerID string) (Profile, error) {
 	snapshot, err := m.state.Snapshot(ctx, playerID)
 	if err != nil {
 		return Profile{}, err
 	}
+	return m.profile(ctx, snapshot)
+}
+
+// Account is Profile with only cardIDs from the card collection, which the
+// menus' requests would otherwise read in full every time.
+func (m *Manager) Account(ctx context.Context, playerID string, cardIDs ...string) (Profile, error) {
+	snapshot, err := m.state.AccountSnapshot(ctx, playerID, cardIDs...)
+	if err != nil {
+		return Profile{}, err
+	}
+	return m.profile(ctx, snapshot)
+}
+
+func (m *Manager) profile(ctx context.Context, snapshot store.Snapshot) (Profile, error) {
+	playerID := snapshot.Player.ID
+	var err error
 	result := Profile{
-		Player: snapshot.Player, Settings: snapshot.Settings, Tutorial: m.tutorialCompletions(),
+		Player: snapshot.Player, Settings: snapshot.Settings, CardTotal: snapshot.CardTotal, Tutorial: m.tutorialCompletions(),
 		TutorialComplete: true,
 		PackCeilPoints:   append([]store.PackPointStock(nil), snapshot.PackCeilPoints...),
 		PackGuarantees:   append([]store.PackPointStock(nil), snapshot.PackGuarantees...),
@@ -929,8 +949,11 @@ func (m *Manager) AddAction(ctx context.Context, playerID string, key int32, tar
 }
 
 func (m *Manager) ActionStates(ctx context.Context, playerID string, modifiedAfter time.Time, offset, limit int) ([]store.ActionState, bool, time.Time, error) {
-	if err := m.projectInventoryActions(ctx, playerID); err != nil {
-		return nil, false, time.Time{}, err
+	// The following pages continue the same sync: its first page projected.
+	if offset == 0 {
+		if err := m.projectInventoryActions(ctx, playerID); err != nil {
+			return nil, false, time.Time{}, err
+		}
 	}
 	return m.state.ActionStates(ctx, playerID, modifiedAfter, offset, limit)
 }

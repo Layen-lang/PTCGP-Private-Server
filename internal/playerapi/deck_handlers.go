@@ -31,13 +31,15 @@ func (s deckServer) GetListV1(ctx context.Context, _ *api.DeckGetListV1_Types_Re
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot load local decks")
 	}
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := s.players.Account(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot load local profile")
 	}
 	response := &api.DeckGetListV1_Types_Response{}
+	// Catalog copies the master data: once for the whole list.
+	master, language := s.players.Catalog(), languageForProfile(profile)
 	for _, deck := range decks {
-		response.Decks = append(response.Decks, protoDeck(deck, s.players.Catalog(), languageForProfile(profile)))
+		response.Decks = append(response.Decks, protoDeck(deck, master, language))
 	}
 	return response, nil
 }
@@ -88,7 +90,7 @@ func (s deckServer) SaveV1(ctx context.Context, request *api.DeckSaveV1_Types_Re
 	if err := s.players.AddAction(ctx, current.ID, player.ActionDeckCreated, "", 1, true); err != nil {
 		return nil, status.Error(codes.Internal, "cannot record deck action")
 	}
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := s.players.Account(ctx, current.ID)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot load local profile")
 	}
@@ -142,7 +144,7 @@ func (s deckServer) GetSomeoneDecksV1(ctx context.Context, _ *api.DeckGetSomeone
 		if len(decks) == 0 {
 			continue
 		}
-		profile, err := s.players.Profile(ctx, link.PlayerID)
+		profile, err := s.players.Account(ctx, link.PlayerID)
 		if err != nil {
 			continue
 		}

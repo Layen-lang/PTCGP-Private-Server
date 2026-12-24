@@ -55,7 +55,7 @@ func (s *pvpService) participant(ctx context.Context, ref *pvppb.PvpBattleDeck) 
 	if err != nil {
 		return battle.Player{}, err
 	}
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := s.players.Account(ctx, current.ID)
 	if err != nil {
 		return battle.Player{}, status.Error(codes.Internal, "local profile unavailable")
 	}
@@ -274,7 +274,7 @@ func (s *pvpService) settle(ctx context.Context, info battle.FinishInfo, rewards
 
 // acquisition reports what a battle granted and the player's resources.
 func (s *pvpService) acquisition(ctx context.Context, playerID string, granted []store.ShopInventoryChange) (*itemacquisition.ItemAcquisitionResult, error) {
-	profile, err := s.players.Profile(ctx, playerID)
+	profile, err := claimAccount(ctx, s.players, playerID, granted, nil)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "local profile unavailable")
 	}
@@ -323,7 +323,7 @@ func (s *pvpService) opponentDeck(ctx context.Context, opponent battle.Player) *
 		return nil
 	}
 	lang := language.Language(0)
-	if profile, err := s.players.Profile(ctx, opponent.PlayerID); err == nil {
+	if profile, err := s.players.Account(ctx, opponent.PlayerID); err == nil {
 		lang = languageForProfile(profile)
 	}
 	used := opponent.Deck

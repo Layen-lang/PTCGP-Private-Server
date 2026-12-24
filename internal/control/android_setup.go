@@ -83,6 +83,22 @@ func (r *NativeRunner) checkHash(ctx context.Context, serial, filename, expected
 	return nil
 }
 
+// libraryExtracted reports whether the library is in the game's library
+// folder. Otherwise Android loads the official one from the game's APK.
+func (r *NativeRunner) libraryExtracted(ctx context.Context, serial, library string) (bool, error) {
+	out, err := r.shell(ctx, serial, "if test -f "+shellQuote(library)+"; then echo extracted; else echo packaged; fi")
+	if err != nil {
+		return false, err
+	}
+	switch out {
+	case "extracted":
+		return true, nil
+	case "packaged":
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected answer about %s: %s", library, out)
+}
+
 // ensureLibraryPath materializes native libraries that Android keeps inside a
 // split APK. Some emulators extract them under lib/arm64 while others load
 // them directly from split_config.arm64_v8a.apk.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -37,7 +38,27 @@ WHERE p.player_id=?`, playerID).Scan(
 	return result, nil
 }
 
+// Snapshot loads a player with the whole card collection: tens of thousands
+// of rows for a complete one. AccountSnapshot is enough for most requests.
 func (s *Store) Snapshot(ctx context.Context, playerID string) (Snapshot, error) {
+	return s.snapshot(ctx, playerID, true, nil)
+}
+
+// AccountSnapshot is Snapshot with only cardIDs from the card collection
+// (cards, their languages, Flairs and frames). Everything else is complete.
+func (s *Store) AccountSnapshot(ctx context.Context, playerID string, cardIDs ...string) (Snapshot, error) {
+	return s.snapshot(ctx, playerID, false, cardIDs)
+}
+
+func (s *Store) snapshot(ctx context.Context, playerID string, collection bool, cardIDs []string) (Snapshot, error) {
+	// The card tables are read by this condition: every card, or cardIDs.
+	cardScope, cardArgs := "player_id=?", []any{playerID}
+	if !collection {
+		cardScope += " AND card_id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(cardIDs)), ",") + ")"
+		for _, id := range cardIDs {
+			cardArgs = append(cardArgs, id)
+		}
+	}
 	player, err := s.Player(ctx, playerID)
 	if err != nil {
 		return Snapshot{}, err
@@ -46,7 +67,10 @@ func (s *Store) Snapshot(ctx context.Context, playerID string) (Snapshot, error)
 	if err := s.db.QueryRowContext(ctx, `SELECT language,country,year_of_birth,month_of_birth,icon_id,message_id FROM player_settings WHERE player_id=?`, playerID).Scan(&result.Settings.Language, &result.Settings.Country, &result.Settings.YearOfBirth, &result.Settings.MonthOfBirth, &result.Settings.IconID, &result.Settings.MessageID); err != nil {
 		return Snapshot{}, fmt.Errorf("load player settings: %w", err)
 	}
-	cardRows, err := s.db.QueryContext(ctx, `SELECT card_id,quantity,first_received_at,last_received_at FROM player_cards WHERE player_id=? ORDER BY card_id`, playerID)
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(quantity),0) FROM player_cards WHERE player_id=?`, playerID).Scan(&result.CardTotal); err != nil {
+		return Snapshot{}, fmt.Errorf("count player cards: %w", err)
+	}
+	cardRows, err := s.db.QueryContext(ctx, `SELECT card_id,quantity,first_received_at,last_received_at FROM player_cards WHERE `+cardScope+` ORDER BY card_id`, cardArgs...)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -64,7 +88,7 @@ func (s *Store) Snapshot(ctx context.Context, playerID string) (Snapshot, error)
 	if err := cardRows.Close(); err != nil {
 		return Snapshot{}, err
 	}
-	languageRows, err := s.db.QueryContext(ctx, `SELECT card_id,language,quantity FROM player_card_languages WHERE player_id=? ORDER BY card_id,language`, playerID)
+	languageRows, err := s.db.QueryContext(ctx, `SELECT card_id,language,quantity FROM player_card_languages WHERE `+cardScope+` ORDER BY card_id,language`, cardArgs...)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("load player card languages: %w", err)
 	}
@@ -149,8 +173,8 @@ func (s *Store) Snapshot(ctx context.Context, playerID string) (Snapshot, error)
 	for _, spec := range []struct {
 		query  string
 		target *[]CardCosmeticStock
-	}{{`SELECT card_id,skin_id,quantity FROM player_card_skins WHERE player_id=? ORDER BY card_id,skin_id`, &result.CardSkins}, {`SELECT card_id,frame_id,quantity FROM player_card_frames WHERE player_id=? ORDER BY card_id,frame_id`, &result.CardFrames}} {
-		rows, err := s.db.QueryContext(ctx, spec.query, playerID)
+	}{{`SELECT card_id,skin_id,quantity FROM player_card_skins WHERE ` + cardScope + ` ORDER BY card_id,skin_id`, &result.CardSkins}, {`SELECT card_id,frame_id,quantity FROM player_card_frames WHERE ` + cardScope + ` ORDER BY card_id,frame_id`, &result.CardFrames}} {
+		rows, err := s.db.QueryContext(ctx, spec.query, cardArgs...)
 		if err != nil {
 			return Snapshot{}, err
 		}

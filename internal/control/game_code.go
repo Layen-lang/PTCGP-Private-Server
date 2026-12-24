@@ -94,6 +94,21 @@ func (r *NativeRunner) SyncGameCode(ctx context.Context, serial string, local bo
 	if err != nil {
 		return err
 	}
+	// Android may load the game's libraries straight from its APK: until
+	// something needs the library in its folder, that folder is empty.
+	extracted, err := r.libraryExtracted(ctx, serial, library)
+	if err != nil {
+		return err
+	}
+	if !extracted {
+		if len(modules) == 0 {
+			return unavailable
+		}
+		r.step(modeStep(local), "Extracting the game library")
+		if library, err = r.ensureLibraryPath(ctx, serial, r.cfg.Patch.Library); err != nil {
+			return err
+		}
+	}
 	folder, dependency := path.Dir(library), dependencyPath(library)
 	hash, err := r.remoteHash(ctx, serial, library)
 	if err != nil {

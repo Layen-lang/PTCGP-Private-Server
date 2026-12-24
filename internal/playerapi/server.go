@@ -155,7 +155,7 @@ func (s *Server) LoginV1(ctx context.Context, _ *api.SystemLoginV1_Types_Request
 		return nil, status.Error(codes.Internal, "starter inventory unavailable")
 	}
 	if len(starterChanges) > 0 {
-		profile, err = s.players.Profile(ctx, profile.Player.ID)
+		profile, err = claimAccount(ctx, s.players, profile.Player.ID, starterChanges, nil)
 		if err != nil {
 			return nil, status.Error(codes.Internal, "starter inventory unavailable")
 		}
@@ -308,7 +308,7 @@ func (s *Server) profile(ctx context.Context) (player.Profile, error) {
 	if !ok {
 		return player.Profile{}, status.Error(codes.Unauthenticated, "missing local player")
 	}
-	profile, err := s.players.Profile(ctx, resolved.ID)
+	profile, err := s.players.Account(ctx, resolved.ID)
 	if err != nil {
 		s.logger.ErrorContext(ctx, "load local profile", "error", err)
 		return player.Profile{}, status.Error(codes.Internal, "local profile unavailable")

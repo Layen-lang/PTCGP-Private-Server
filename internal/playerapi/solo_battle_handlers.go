@@ -88,7 +88,7 @@ func (s startupSoloBattleServer) HealEventPowerV1(ctx context.Context, request *
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
-	profile, _ := s.players.Profile(ctx, current.ID)
+	profile, _ := s.players.Account(ctx, current.ID)
 	return &api.SoloBattleHealEventPowerV1_Types_Response{EventPower: protoEventPower(state), ItemAcquisitionResult: emptyItemAcquisitionResult(profile)}, nil
 }
 
@@ -146,7 +146,7 @@ func finishSoloBattle(ctx context.Context, players *player.Manager, playerID, to
 		}
 	}
 	drops := recordCardAcquisitions(ctx, players, playerID, cardCountsFromChanges(outcome.Rewards))
-	profile, err := players.Profile(ctx, playerID)
+	profile, err := claimAccount(ctx, players, playerID, outcome.Rewards, drops)
 	if err != nil {
 		return player.SoloBattleOutcome{}, nil, status.Error(codes.Internal, "cannot load local profile")
 	}

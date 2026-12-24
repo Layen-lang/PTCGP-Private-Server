@@ -108,6 +108,7 @@ type Snapshot struct {
 	Player             Player
 	Settings           Settings
 	Cards              []CardStock
+	CardTotal          int64 // copies owned, whatever Cards holds
 	Currencies         []CurrencyStock
 	Items              []ItemStock
 	ProfileDecorations []CosmeticStock

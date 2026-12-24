@@ -170,7 +170,7 @@ func (s startupPlayerSettingsServer) SaveInfoV1(ctx context.Context, request *ap
 	if err := s.players.SavePlayerSettings(ctx, current.ID, locale, request.GetCountryRegionCode(), request.GetUseOfLastLoginTime(), request.GetUseOfLoginData(), request.GetUseOfPerformanceErrors()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	p, err := profileFor(ctx, s.players)
+	p, err := accountFor(ctx, s.players)
 	if err != nil {
 		return nil, err
 	}

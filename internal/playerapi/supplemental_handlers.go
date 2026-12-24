@@ -55,7 +55,7 @@ func (s playerLevelServer) MayLevelUpV1(ctx context.Context, _ *api.PlayerLevelM
 		return nil, status.Error(codes.Internal, "player level unavailable")
 	}
 	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(result.Changes))
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := claimAccount(ctx, s.players, current.ID, result.Changes, drops)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "player inventory unavailable")
 	}
@@ -94,7 +94,7 @@ func (s tutorialServer) CompleteV1(ctx context.Context, request *api.TutorialCom
 		return nil, err
 	}
 	drops := s.recordTutorialCards(ctx, current.ID, result)
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := claimAccount(ctx, s.players, current.ID, result.Changes, drops)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "tutorial inventory unavailable")
 	}

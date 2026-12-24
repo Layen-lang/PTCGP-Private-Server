@@ -80,7 +80,7 @@ func (s startupFeedServer) ShareV1(ctx context.Context, request *api.FeedShareV1
 	}
 	if err := s.players.SharePackOpening(ctx, current.ID, request.GetTransactionId()); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			profile, profileErr := s.players.Profile(ctx, current.ID)
+			profile, profileErr := s.players.Account(ctx, current.ID)
 			if profileErr == nil && tutorialStepAtLeast(profile.Tutorial, "1000", 600) {
 				return &api.FeedShareV1_Types_Response{}, nil
 			}

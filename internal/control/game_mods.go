@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,6 +122,21 @@ func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
 // recognizes it and asks to update.
 var errModsGameUpdate = errors.New("game update detected: update the game data before applying game mods")
 
+// syncGameCode installs or removes the game code of the applied
+// modifications: code modifications are game code rather than game files.
+func (h *Handler) syncGameCode(ctx context.Context, serial string, local bool) error {
+	devices, ok := h.runner.(interface {
+		SyncGameCode(context.Context, string, bool) error
+	})
+	if !ok {
+		return nil
+	}
+	if err := devices.SyncGameCode(ctx, serial, local); err != nil {
+		return fmt.Errorf("game code not installed: %w", err)
+	}
+	return nil
+}
+
 func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg configuration.Config, store *gamemods.Store, action string) {
 	operation := "game-mods"
 	if !h.tryStartOperation(operation) {
@@ -166,13 +182,12 @@ func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg con
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	// Code modifications are game code rather than game files.
-	if devices, ok := h.runner.(interface {
-		SyncGameCode(context.Context, string, bool) error
-	}); ok {
-		if err := devices.SyncGameCode(ctx, serial, local); err != nil {
-			h.journal.Record(operation, "warning", "game code: "+err.Error())
-		}
+	// Without its game code a modification does nothing in the game: a
+	// failure here must not pass for a success.
+	if err := h.syncGameCode(ctx, serial, local); err != nil {
+		h.journal.Record(operation, "error", err.Error()+" ("+elapsed(started)+")")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
 	}
 	for _, m := range result.Modifications {
 		if m.Status != "applied" {

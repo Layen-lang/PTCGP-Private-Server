@@ -34,7 +34,7 @@ func (s friendServer) SearchV1(ctx context.Context, request *api.FriendSearchV1_
 	social, _ := s.players.SocialSnapshot(ctx, current.ID)
 	response := &api.FriendSearchV1_Types_Response{}
 	for _, candidate := range players {
-		profile, err := s.players.Profile(ctx, candidate.ID)
+		profile, err := s.players.Account(ctx, candidate.ID)
 		if err != nil {
 			continue
 		}
@@ -162,7 +162,7 @@ func (s friendServer) snapshot(ctx context.Context) (*api.FriendListV1_Types_Res
 	response := &api.FriendListV1_Types_Response{}
 	profileIDs := make(map[string]struct{})
 	appendProfile := func(playerID string) *profilepb.ProfileSpine {
-		profile, err := s.players.Profile(ctx, playerID)
+		profile, err := s.players.Account(ctx, playerID)
 		if err != nil {
 			return nil
 		}

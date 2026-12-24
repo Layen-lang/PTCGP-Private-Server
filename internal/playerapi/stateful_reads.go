@@ -35,7 +35,7 @@ type startupPlayerSettingsServer struct {
 }
 
 func (s startupPlayerSettingsServer) GetInfoV1(ctx context.Context, _ *api.PlayerSettingGetInfoV1_Types_Request) (*api.PlayerSettingGetInfoV1_Types_Response, error) {
-	p, err := profileFor(ctx, s.players)
+	p, err := accountFor(ctx, s.players)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (s startupPlayerResourcesServer) SyncV1(ctx context.Context, _ *api.PlayerR
 	return &api.PlayerResourcesSyncV1_Types_Response{PlayerResources: toProtoResources(p)}, nil
 }
 func (s startupPlayerResourcesServer) GetNewEmblemArrivalV1(ctx context.Context, _ *api.PlayerResourcesGetNewEmblemArrivalV1_Types_Request) (*api.PlayerResourcesGetNewEmblemArrivalV1_Types_Response, error) {
-	p, err := profileFor(ctx, s.players)
+	p, err := accountFor(ctx, s.players)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +217,7 @@ func (s startupMissionServer) CompleteV2(ctx context.Context, request *api.Missi
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := claimAccount(ctx, s.players, current.ID, rewards, drops)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot reload mission rewards")
 	}
@@ -233,7 +233,7 @@ func (s startupMissionServer) CompleteGroupRewardStepV1(ctx context.Context, req
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	drops := recordCardAcquisitions(ctx, s.players, current.ID, cardCountsFromChanges(rewards))
-	profile, err := s.players.Profile(ctx, current.ID)
+	profile, err := claimAccount(ctx, s.players, current.ID, rewards, drops)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "cannot reload mission group rewards")
 	}
@@ -247,7 +247,7 @@ type startupPlayerProfileServer struct {
 }
 
 func (s startupPlayerProfileServer) MyProfileV1(ctx context.Context, _ *api.MyProfileV1_Types_Request) (*api.MyProfileV1_Types_Response, error) {
-	p, err := profileFor(ctx, s.players)
+	p, err := accountFor(ctx, s.players)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (s startupPlayerProfileServer) OtherPlayerProfileV1(ctx context.Context, re
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.players.Profile(ctx, request.GetPlayerId())
+	p, err := s.players.Account(ctx, request.GetPlayerId())
 	if errors.Is(err, store.ErrNotFound) {
 		if simulated, ok := simulatedProfile(ctx, s.wonder, resolved.ID, request.GetPlayerId()); ok {
 			return &api.OtherPlayerProfileV1_Types_Response{Profile: protoProfile(simulated, false)}, nil
@@ -303,9 +303,7 @@ func (s startupPlayerProfileServer) OtherPlayerProfileV1(ctx context.Context, re
 func protoProfile(p player.Profile, includePrivate bool) *profilepb.Profile {
 	var numberOfCards uint64
 	if includePrivate {
-		for _, stock := range p.Cards {
-			numberOfCards += uint64(stock.Quantity)
-		}
+		numberOfCards = uint64(p.CardTotal)
 	}
 	return &profilepb.Profile{ProfileSpine: &profilepb.ProfileSpine{PlayerId: p.Player.ID, Nickname: p.Player.DisplayName, IconId: p.Settings.IconID, PlayerLevel: uint64(p.Player.Level), LastLoggedInAt: timestamppb.Now(), Collection: &collection.MyBestCollection{}, FriendId: store.FriendID(p.Player.ID), AvailableType: profilepb.AvailableType_AVAILABLE_TYPE_AVAILABLE, EmblemIds: append([]string(nil), p.EmblemIDs...)}, MessageId: p.Settings.MessageID, NumberOfCards: numberOfCards, BattleRecordSummary: &profilepb.BattleRecordSummary{}}
 }
@@ -330,6 +328,20 @@ func profileFor(ctx context.Context, players *player.Manager) (player.Profile, e
 		return player.Profile{}, err
 	}
 	p, err := players.Profile(ctx, resolved.ID)
+	if err != nil {
+		return player.Profile{}, status.Error(codes.Internal, "local profile unavailable")
+	}
+	p.Player.DeviceAccount = resolved.DeviceAccount
+	return p, nil
+}
+
+// accountFor is profileFor without the card collection.
+func accountFor(ctx context.Context, players *player.Manager) (player.Profile, error) {
+	resolved, err := playerFor(ctx)
+	if err != nil {
+		return player.Profile{}, err
+	}
+	p, err := players.Account(ctx, resolved.ID)
 	if err != nil {
 		return player.Profile{}, status.Error(codes.Internal, "local profile unavailable")
 	}

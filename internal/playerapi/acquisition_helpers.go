@@ -134,6 +134,21 @@ func hasID[T interface{ GetId() string }](values []T, id string) bool {
 	return false
 }
 
+// claimAccount loads what the response to a claim describes: the account and
+// the cards the claim touched, never the whole collection.
+func claimAccount(ctx context.Context, players *player.Manager, playerID string, changes []store.ShopInventoryChange, drops []player.CardDrop) (player.Profile, error) {
+	var cardIDs []string
+	for _, change := range changes {
+		if change.Kind == "card" {
+			cardIDs = append(cardIDs, change.ID)
+		}
+	}
+	for _, drop := range drops {
+		cardIDs = append(cardIDs, drop.CardID)
+	}
+	return players.Account(ctx, playerID, cardIDs...)
+}
+
 // acquisitionWithCardDrops is acquisitionFromChanges plus the milestone drops
 // granted by recordCardAcquisitions for the same claim.
 func acquisitionWithCardDrops(profile player.Profile, changes []store.ShopInventoryChange, master player.CatalogView, drops []player.CardDrop) *itemacquisition.ItemAcquisitionResult {

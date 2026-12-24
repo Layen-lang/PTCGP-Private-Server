@@ -47,7 +47,7 @@ func (s startupTrophyServer) CompleteV1(ctx context.Context, request *api.Trophy
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	profile, _ := s.players.Profile(ctx, current.ID)
+	profile, _ := s.players.Account(ctx, current.ID)
 	acquisition := emptyItemAcquisitionResult(profile)
 	if sand > 0 {
 		currency := &itempb.Currency{Type: itempb.Currency_Types_TYPE_BRIGHT_SAND, Amount: uint64(sand)}

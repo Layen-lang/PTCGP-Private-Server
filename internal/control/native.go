@@ -184,6 +184,10 @@ func (r *NativeRunner) fullStatus(ctx context.Context, serial string) (Status, e
 			_, hash, loader, err := r.effectiveLibrary(ctx, serial, library, manifest.SourceSHA256, manifest.TargetSHA256)
 			if err != nil {
 				a.Native = "introuvable"
+				if extracted, err := r.libraryExtracted(ctx, serial, library); err == nil && !extracted {
+					// The game loads the official library from its APK.
+					a.Native = "officiel"
+				}
 			} else {
 				switch hash {
 				case manifest.SourceSHA256:

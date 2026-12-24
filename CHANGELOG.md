@@ -4,6 +4,22 @@ All notable project changes are documented here. The first three version
 components identify the compatible game version; the fourth is the project
 revision for that game version.
 
+## [Unreleased]
+
+### Fixed
+
+- Versus auto battle and the other modifications with game code install in
+  official mode on devices that keep the game's libraries inside its APK,
+  such as MuMu Player. The Auto button was missing there, with a "No such
+  file or directory" warning, until Local or Official had been selected once.
+- Applying game mods reports an error when the game code could not be
+  installed, instead of a success after a warning.
+- The local server answers faster with large collections. It read every card,
+  language, Flair and frame of the account again for most requests, such as
+  the deck list, missions, the profile and versus.
+- The battle menu tutorial is no longer completed again the first time the
+  menu opens after each launch.
+
 ## [1.8.1.8] - 2026-12-24
 
 ### Added
