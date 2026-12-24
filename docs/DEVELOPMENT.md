@@ -5,7 +5,7 @@ This page covers the source workflow. For the component model first, read
 
 ## Toolchain
 
-- Go 1.25.5 or a later compatible Go 1.25 release.
+- Go 1.26.12 or a later compatible Go 1.26 release.
 - Rust with the `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl` targets for the importer and Android readers,
   and `aarch64-linux-android` for the PvP engine library (no NDK needed).

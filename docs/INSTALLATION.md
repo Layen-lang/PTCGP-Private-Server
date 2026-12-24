@@ -254,7 +254,7 @@ ptcgp-private-server.exe status -Serial 127.0.0.1:5555
 
 Install these development tools first:
 
-- Go 1.25.5 or a later compatible Go 1.25 release;
+- Go 1.26.12 or a later compatible Go 1.26 release;
 - Rust with both Linux musl targets listed below;
 - ADB and the Android-device requirements above.
 
