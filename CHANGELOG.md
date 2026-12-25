@@ -4,7 +4,13 @@ All notable project changes are documented here. The first three version
 components identify the compatible game version; the fourth is the project
 revision for that game version.
 
-## [Unreleased]
+## [1.8.1.9] - 2026-12-25
+
+### Added
+
+- **Game speed** mod: the whole game plays x2 to x30 faster (battles,
+  openings, animations). The speed changes at once, even while the game is
+  open. It is on in local mode only.
 
 ### Fixed
 

@@ -16,6 +16,7 @@ android/
     auto/       versus auto-battle (game modification "autoBattle")
     darkmode/   screens of game modification "darkMode" out of reach of
                 its game files (transition window, backdrops)
+    speed/      the game's time scale (game modification "gameSpeed")
 ```
 
 ## How it reaches the game
@@ -99,8 +100,10 @@ in `ptcgp-server.exe`, so removing a folder removes its module.
    ```
 
    The runtime also provides `patch::patch_slot` (replace a method in a
-   class's method table) and `patch::patch_entry` (detour a method's entry),
-   used by `mods/auto/src/hooks.rs`.
+   class's method table, see `mods/auto/src/hooks.rs`) and
+   `patch::patch_engine_call` (replace a function of the Unity engine the
+   game calls, see `mods/speed/src/lib.rs`). The game's code itself is never
+   changed: a real phone does not allow it.
 
 3. Register it on the server:
 

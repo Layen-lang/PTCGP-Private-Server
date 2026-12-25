@@ -5,7 +5,8 @@
 //!
 //! The custom battle AI card also lists the battle AI models imported on
 //! the server: importing or deleting one takes effect at once, choosing one
-//! is a change like the others.
+//! is a change like the others. The game speed changes at once too, even in
+//! a running game, where its modification is installed.
 
 use crate::api::{AndroidDevice, Api, GameModEntry, GameModStatus, GameModel};
 use crate::i18n::{t, tf};
@@ -29,6 +30,9 @@ const MAX_CARDS: i64 = 9999;
 const MAX_PACKS: i64 = 9999;
 
 const CUSTOM_AI: &str = "customBattleAI";
+const SPEED: &str = "gameSpeed";
+/// As on the server.
+const MAX_SPEED: i64 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -79,6 +83,10 @@ pub struct GameModsPage {
     ai_model: Option<(String, String)>,
     /// A model import or deletion is running.
     models_busy: bool,
+    /// The game speed chosen, and whether it is on its way to the game.
+    speed: i64,
+    speed_field: Entity<NumberField>,
+    speed_sending: bool,
     spotlight: Spotlight,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
@@ -88,6 +96,7 @@ impl EventEmitter<PageEvent> for GameModsPage {}
 
 /// Numbers of cards a pack can have.
 const CARD_STEPS: Steps = Steps::Range { min: 1, max: MAX_CARDS, step: 5 };
+const SPEED_STEPS: Steps = Steps::Range { min: 1, max: MAX_SPEED, step: 1 };
 
 /// Why the game cannot offer this number of packs next to the others.
 fn count_problem(value: i64, others: &[i64]) -> Option<String> {
@@ -126,7 +135,9 @@ impl GameModsPage {
     pub fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cards_field = cx.new(|cx| NumberField::new(["fewer-mod-cards", "more-mod-cards"], CARD_STEPS, window, cx));
         let count_field = forms::text_state("", &t("gameMods.boosters.add"), window, cx);
+        let speed_field = cx.new(|cx| NumberField::new(["slower-game", "faster-game"], SPEED_STEPS, window, cx));
         let subs = vec![
+            cx.subscribe(&speed_field, |this: &mut Self, _, event: &NumberChanged, cx| { this.speed = event.0; this.notice = None; this.send_speed(cx); cx.notify() }),
             cx.subscribe(&cards_field, |this: &mut Self, _, event: &NumberChanged, cx| { this.cards = event.0; this.notice = None; cx.notify() }),
             cx.subscribe_in(&count_field, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.add_count(window, cx),
@@ -152,6 +163,9 @@ impl GameModsPage {
             count_error: None,
             ai_model: None,
             models_busy: false,
+            speed: 2,
+            speed_field,
+            speed_sending: false,
             spotlight: Spotlight::default(),
             _poll: Task::ready(()),
             _subs: subs,
@@ -195,6 +209,7 @@ impl GameModsPage {
         self.loaded = true;
         self.count_error = None;
         let settings = self.entry("boosters").settings;
+        self.speed = saved_speed(&self.entry(SPEED)).unwrap_or(self.speed);
         if let Some(cards) = settings.get("cards").and_then(Value::as_i64) { self.cards = cards }
         if let Some(counts) = settings.get("packCounts").and_then(Value::as_array) { self.counts = counts.iter().filter_map(Value::as_i64).collect() }
     }
@@ -222,8 +237,40 @@ impl GameModsPage {
         self.mode(id) != Mode::of(&entry) || (entry.enabled && match id {
             "boosters" => self.boosters() != entry.settings,
             CUSTOM_AI => self.ai_model != saved_model(&entry),
+            SPEED => !self.speed_live() && Some(self.speed) != saved_speed(&entry),
             _ => false,
         })
+    }
+
+    /// Whether the emulator's game takes a new speed without an
+    /// installation: its modification is installed and stays on.
+    fn speed_live(&self) -> bool {
+        self.mode(SPEED) == Mode::Local && self.entry(SPEED).enabled && self.status.modifications.iter().any(|m| m.id == SPEED && m.status == "applied")
+    }
+
+    /// Gives the chosen speed to the game, one request at a time: the speed
+    /// chosen meanwhile follows.
+    fn send_speed(&mut self, cx: &mut Context<Self>) {
+        let speed = self.speed;
+        if self.speed_sending || self.running.is_some() || !self.speed_live() || Some(speed) == saved_speed(&self.entry(SPEED)) { return }
+        self.speed_sending = true;
+        self.error.clear();
+        let serial = self.serial.clone();
+        spawn_api(cx, &self.api, move |api| api.set_game_speed(speed), move |page: &mut Self, result, cx| {
+            page.speed_sending = false;
+            // Another emulator has its own speed, loaded meanwhile.
+            if page.serial != serial { return }
+            match result {
+                Ok(status) => {
+                    page.status = status;
+                    page.send_speed(cx);
+                }
+                Err(error) => {
+                    page.error = error.to_string();
+                    page.speed = saved_speed(&page.entry(SPEED)).unwrap_or(page.speed);
+                }
+            }
+        });
     }
 
     /// Adds the number of packs typed.
@@ -285,6 +332,7 @@ impl GameModsPage {
                 };
                 entry.settings = json!({ "model": name, "sha256": sha });
             }
+            if id == SPEED && entry.enabled { entry.settings = json!({ "speed": self.speed }) }
             if id == "boosters" && entry.enabled {
                 if self.counts.is_empty() {
                     self.count_error = Some(t("gameMods.boosters.noCount"));
@@ -480,6 +528,15 @@ impl GameModsPage {
                 .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(p.muted).child(t("gameMods.customBattleAI.hint")))))
     }
 
+    /// The game speed: the number the game's pace is multiplied by.
+    fn speed_card(&self, sign: AnyElement, look: &Look, p: &Palette, cx: &mut Context<Self>) -> Div {
+        self.mod_card(SPEED, sign, look, p, cx).when(self.mode(SPEED) != Mode::Off, |d| d
+            .child(div().flex().flex_wrap().items_center().gap(px(12.))
+                .child(div().flex_none().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(t("gameMods.gameSpeed.speed")))
+                .child(self.speed_field.clone())
+                .child(div().flex_1().min_w(px(180.)).text_size(px(12.)).text_color(p.muted).child(t(if self.speed_live() { "gameMods.gameSpeed.live" } else { "gameMods.gameSpeed.hint" })))))
+    }
+
     /// What there is to install, what is being installed, or how it went.
     fn render_changes(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
         let bar = || panel(p).flex_row().flex_wrap().items_center().gap(px(12.)).px(px(16.)).py(px(14.));
@@ -512,6 +569,9 @@ fn saved_model(entry: &GameModEntry) -> Option<(String, String)> {
     Some((text("model"), text("sha256"))).filter(|(name, _)| !name.is_empty())
 }
 
+/// The speed in saved game speed settings.
+fn saved_speed(entry: &GameModEntry) -> Option<i64> { entry.settings.get("speed").and_then(Value::as_i64) }
+
 impl Render for GameModsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
@@ -519,6 +579,8 @@ impl Render for GameModsPage {
         if self.loaded { self.spotlight.advance(window) }
         let cards = self.cards;
         self.cards_field.update(cx, |field, cx| field.show(cards, CARD_STEPS, cx));
+        let speed = self.speed;
+        self.speed_field.update(cx, |field, cx| field.show(speed, SPEED_STEPS, cx));
         let modified = self.status.applied || self.status.device.is_some();
         let page = div().size_full().flex().flex_col().bg(p.paper).text_color(p.ink).child(plain_header(t("gameMods.title"), TITLE, div(), &look, &p));
 
@@ -530,6 +592,7 @@ impl Render for GameModsPage {
             "darkMode" => Some(self.mod_card("darkMode", icon("moon", 22., look.soft).into_any_element(), &look, &p, cx)),
             "autoBattle" => Some(self.mod_card("autoBattle", sprite("home_icn_battle_single", "swords"), &look, &p, cx)),
             CUSTOM_AI => Some(self.custom_ai_card(icon("brain", 22., look.soft).into_any_element(), &look, &p, cx)),
+            SPEED => Some(self.speed_card(icon("gauge", 22., look.soft).into_any_element(), &look, &p, cx)),
             _ => None,
         }).collect();
         let restore = (modified && self.running.is_none()).then(|| div().id("game-mods-restore").self_end().text_size(px(12.)).text_color(p.muted).underline().cursor_pointer()

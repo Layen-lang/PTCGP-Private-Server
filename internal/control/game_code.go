@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -81,6 +82,29 @@ func (r *NativeRunner) gameModules(serial string, local bool) ([]string, error) 
 // SyncGameCode brings the device's game code to what it needs; local tells
 // whether the device is in local mode, whose setup is done.
 func (r *NativeRunner) SyncGameCode(ctx context.Context, serial string, local bool) error {
+	return errors.Join(r.SyncGameSpeed(ctx, serial, local), r.syncModules(ctx, serial, local))
+}
+
+// gameSpeedProperty is the system property the game speed module reads
+// several times a second (native/android/mods/speed). It lasts until the
+// device restarts, which also ends local mode.
+const gameSpeedProperty = "debug.ptcgp.speed"
+
+// SyncGameSpeed gives the device the speed of its applied modifications; a
+// game that runs with the module takes it at once. Outside local mode the
+// property is cleared, for a game still running from before.
+func (r *NativeRunner) SyncGameSpeed(ctx context.Context, serial string, local bool) error {
+	value := ""
+	if speed := gamemods.ForConfig(r.cfg).GameSpeed(serial, local); speed > 1 {
+		value = strconv.Itoa(speed)
+	}
+	if _, err := r.shell(ctx, serial, "setprop "+gameSpeedProperty+" "+shellQuote(value)); err != nil {
+		return fmt.Errorf("game speed not set: %w", err)
+	}
+	return nil
+}
+
+func (r *NativeRunner) syncModules(ctx context.Context, serial string, local bool) error {
 	modules, unavailable := r.gameModules(serial, local)
 	m, err := r.manifest(false)
 	if err != nil {
@@ -286,6 +310,17 @@ func (m *MultiRunner) SyncGameCode(ctx context.Context, serial string, local boo
 		return nil
 	}
 	return device.SyncGameCode(ctx, serial, local)
+}
+
+// SyncGameSpeed syncs the game speed of the device serial.
+func (m *MultiRunner) SyncGameSpeed(ctx context.Context, serial string, local bool) error {
+	device, ok := m.devices[serial].(interface {
+		SyncGameSpeed(context.Context, string, bool) error
+	})
+	if !ok {
+		return nil
+	}
+	return device.SyncGameSpeed(ctx, serial, local)
 }
 
 // GameCodeStale reports whether the device in local mode lacks this build's

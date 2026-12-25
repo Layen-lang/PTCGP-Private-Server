@@ -161,6 +161,7 @@ the window. Each emulator keeps its own choices.
 | **Dark mode** | Dark interface colors. |
 | **Versus auto battle** | The Auto button also works in versus battles: the game's own Auto AI plays as in solo battles, from what you see and what you saw during the battle, never from the opponent's hidden cards. |
 | **Custom battle AI** | Replaces the game's battle AI with a model you import (`.ort`, in the format of the game's own): solo opponents and the versus Auto button. Local mode only. |
+| **Game speed** | Plays the whole game faster, from x2 to x30: battles, openings and animations, on top of the game's own battle speed. The speed changes at once, even while the game is open. Sound, loading and real time limits keep their pace, and very high speeds may break the game. Local mode only. |
 
 Each mod is **Off**, on in **Local** mode, or on **Everywhere**, the official
 servers included (dark mode and versus auto battle only). For giant openings, set the

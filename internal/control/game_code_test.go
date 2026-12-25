@@ -28,6 +28,8 @@ const (
 type packagedGame struct {
 	official []byte
 	files    map[string][]byte
+	// speed is the game speed property.
+	speed string
 }
 
 var quotedPath = regexp.MustCompile(`'(/[^']*)'`)
@@ -93,6 +95,9 @@ func (g *packagedGame) Run(_ context.Context, _ string, args ...string) ([]byte,
 		if strings.HasPrefix(command, "mv ") {
 			delete(g.files, paths[0])
 		}
+		return nil, nil
+	case strings.HasPrefix(command, "setprop debug.ptcgp.speed "):
+		g.speed = strings.Trim(strings.TrimPrefix(command, "setprop debug.ptcgp.speed "), "'")
 		return nil, nil
 	case strings.HasPrefix(command, "rm -f "):
 		for _, file := range paths {
@@ -171,6 +176,46 @@ func TestLibraryExtractedReportsADeviceError(t *testing.T) {
 	r := testNativeRunner(t, &androidStateRunner{})
 	if _, err := r.libraryExtracted(context.Background(), "serial", gameLibrary); err == nil {
 		t.Fatal("a device failure passed for a library still in the APK")
+	}
+}
+
+func TestGameSpeedIsSetInLocalModeOnly(t *testing.T) {
+	r, game := packagedRunner(t, false)
+	store := gamemods.ForConfig(r.cfg)
+	if err := store.SetGameSpeed("serial", 3); err == nil {
+		t.Fatal("the speed of a game without the modification was changed")
+	}
+	mods := `{"modifications":{"gameSpeed":{"enabled":true,"settings":{"speed":2}}}}`
+	r.cfg.Runtime.Database = filepath.Join(t.TempDir(), "ptcgp.db")
+	state := `{"devices":{"serial":{"settings":` + mods + `,"applied":` + mods + `}},"settings":{"modifications":{}}}`
+	dir := gamemods.Dir(r.cfg)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store = gamemods.ForConfig(r.cfg)
+	sync := func(local bool, want string) {
+		t.Helper()
+		if err := r.SyncGameSpeed(context.Background(), "serial", local); err != nil {
+			t.Fatal(err)
+		}
+		if game.speed != want {
+			t.Fatalf("speed=%q, want %q", game.speed, want)
+		}
+	}
+	sync(true, "2")
+	if err := store.SetGameSpeed("serial", 5); err != nil {
+		t.Fatal(err)
+	}
+	sync(true, "5")
+	// Leaving local mode puts a game still running back to normal.
+	if err := r.SyncGameCode(context.Background(), "serial", false); err != nil {
+		t.Fatal(err)
+	}
+	if game.speed != "" || len(game.folder()) != 0 {
+		t.Fatalf("official mode kept speed %q and files %v", game.speed, game.folder())
 	}
 }
 

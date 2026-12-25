@@ -51,6 +51,7 @@ func (h *Handler) currentSerial() string {
 //	PUT  /api/control/game-mods          {"modifications": {id: {"enabled", "official", "settings"}}}
 //	POST /api/control/game-mods/apply    build and install on the current device
 //	POST /api/control/game-mods/restore  restore the original game on it
+//	POST /api/control/game-mods/speed    {"speed"}: change the installed game speed at once
 //	POST /api/control/game-mods/models   {"path"}: import a battle AI model file of this PC
 //	DELETE /api/control/game-mods/models/NAME  remove an imported model
 func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +84,11 @@ func (h *Handler) gameMods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.gameModsAction(w, r, cfg, store, path)
+	case r.Method == http.MethodPost && path == "speed":
+		if !h.validateMutation(w, r) {
+			return
+		}
+		h.gameSpeed(w, r, cfg, store)
 	case r.Method == http.MethodPost && path == "models":
 		if !h.validateMutation(w, r) {
 			return
@@ -135,6 +141,42 @@ func (h *Handler) syncGameCode(ctx context.Context, serial string, local bool) e
 		return fmt.Errorf("game code not installed: %w", err)
 	}
 	return nil
+}
+
+// gameSpeed changes the speed of the current device's game, which may be
+// running.
+func (h *Handler) gameSpeed(w http.ResponseWriter, r *http.Request, cfg configuration.Config, store *gamemods.Store) {
+	var body gamemods.GameSpeedSettings
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid game speed."})
+		return
+	}
+	// Not while the device switches modes: official mode clears the speed.
+	if !h.tryStartOperation("game-mods") {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Another operation is already in progress."})
+		return
+	}
+	defer h.finishOperation()
+	serial := h.currentSerial()
+	if err := store.SetGameSpeed(serial, body.Speed); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	status, _ := h.cachedStatus()
+	devices, ok := h.runner.(interface {
+		SyncGameSpeed(context.Context, string, bool) error
+	})
+	if local := status.Server.Running && status.Mode == "local"; ok && local {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		if err := devices.SyncGameSpeed(ctx, serial, true); err != nil {
+			h.journal.Record("game-mods", "error", err.Error())
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	h.journal.Record("game-mods", "success", fmt.Sprintf("Game speed x%d", body.Speed))
+	writeJSON(w, http.StatusOK, store.Status(r.Context(), cfg, serial))
 }
 
 func (h *Handler) gameModsAction(w http.ResponseWriter, r *http.Request, cfg configuration.Config, store *gamemods.Store, action string) {

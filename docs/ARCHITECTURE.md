@@ -155,8 +155,8 @@ Game Mods come in two kinds, listed in one catalog (`internal/gamemods`):
   to the device and patches the asset indexes in place, so the game never
   sees a new revision to download. The original files are kept on the PC and
   pushed back when a mod leaves.
-- **Code mods** (versus auto battle, and the PvP engine host in local mode)
-  run inside the game. An asset mod may have a module too, for what game
+- **Code mods** (versus auto battle, game speed, and the PvP engine host in
+  local mode) run inside the game. An asset mod may have a module too, for what game
   files cannot reach: dark mode recolors the screens of the game package and
   downloaded scenes in memory. `native/android` builds a loader and one library per
   module; `internal/control/game_code.go` installs the loader in place of

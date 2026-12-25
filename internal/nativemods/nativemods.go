@@ -30,6 +30,9 @@ const (
 	// scenes of the game package (game modification "darkMode", whose
 	// interface files are built on the PC).
 	DarkMode = "darkmode"
+	// Speed multiplies the game's time scale (game modification
+	// gamemods.GameSpeed); local mode only.
+	Speed = "speed"
 )
 
 // Dependency is the name the real Yaha library takes next to the loader,

@@ -31,5 +31,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ptcgp-mod-speed"
+version = "0.0.0"
+dependencies = [
+ "ptcgp-runtime",
+]
+
+[[package]]
 name = "ptcgp-runtime"
 version = "0.0.0"

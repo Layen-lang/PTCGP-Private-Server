@@ -99,6 +99,22 @@ extern "C" {
     pub fn opendir(path: *const c_char) -> *mut c_void;
     pub fn readdir(dir: *mut c_void) -> *const Dirent;
     pub fn closedir(dir: *mut c_void) -> c_int;
+    fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+}
+
+/// Bionic's PROP_VALUE_MAX.
+const PROPERTY_SIZE: usize = 92;
+
+/// The value of an Android system property, empty when it is not set; `name`
+/// ends with a NUL byte.
+pub fn property(name: &'static [u8]) -> alloc::string::String {
+    if name.last() != Some(&0) {
+        return alloc::string::String::new();
+    }
+    let mut value = [0u8; PROPERTY_SIZE];
+    let length = unsafe { __system_property_get(name.as_ptr() as *const c_char, value.as_mut_ptr() as *mut c_char) };
+    let length = (length.max(0) as usize).min(PROPERTY_SIZE);
+    alloc::string::String::from(core::str::from_utf8(&value[..length]).unwrap_or(""))
 }
 
 pub fn errno() -> c_int {

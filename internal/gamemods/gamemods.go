@@ -92,6 +92,8 @@ var Catalog = []Definition{
 	// button) replaced with a model imported on the panel. Local mode
 	// only: official mode always gets the game's own AI back.
 	{ID: CustomBattleAI, Defaults: json.RawMessage(`{"model":"","sha256":""}`), normalize: normalizeCustomBattleAI},
+	// The whole game played faster. Local mode only.
+	{ID: GameSpeed, Defaults: json.RawMessage(`{"speed":2}`), Native: true, Module: nativemods.Speed, normalize: normalizeGameSpeed},
 }
 
 // AutoBattle is the id of the versus auto-battle modification.

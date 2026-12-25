@@ -817,6 +817,11 @@ impl Api {
     /// 15-minute limit) and installs the modifications on the device.
     pub fn apply_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/apply", Some(serde_json::json!({})), Csrf::Control) }
     pub fn restore_game_mods(&self) -> Result<GameModStatus> { self.slow().json("POST", "/api/control/game-mods/restore", Some(serde_json::json!({})), Csrf::Control) }
+    /// Changes the speed of the game where the modification is installed; a
+    /// running game takes it at once.
+    pub fn set_game_speed(&self, speed: i64) -> Result<GameModStatus> {
+        self.json("POST", "/api/control/game-mods/speed", Some(serde_json::json!({ "speed": speed })), Csrf::Control)
+    }
     /// Copies a battle AI model file of this PC into the server's models.
     pub fn import_game_model(&self, path: &str) -> Result<GameModStatus> {
         self.slow().json("POST", "/api/control/game-mods/models", Some(serde_json::json!({ "path": path })), Csrf::Control)
